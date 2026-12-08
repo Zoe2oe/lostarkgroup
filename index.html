@@ -221,22 +221,31 @@ function cutLine(src, x0, y0, x1, y1){
   g.fillRect(0, 0, cv.width, pad); g.fillRect(0, cv.height - pad, cv.width, pad); g.fillRect(0, 0, pad, cv.height); g.fillRect(cv.width - pad, 0, pad, cv.height);
   return cv;
 }
+function lev(a, b){
+  const d = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) { let p = d[0]; d[0] = i; for (let j = 1; j <= b.length; j++) { const t = d[j]; d[j] = Math.min(d[j] + 1, d[j - 1] + 1, p + (a[i - 1] === b[j - 1] ? 0 : 1)); p = t; } }
+  return d[b.length];
+}
+function fuzzyClass(t){
+  if (!t) return '';
+  let best = '', bd = 99;
+  for (const c of CLASSES) { const v = lev([...t], [...c]); if (v < bd || (v === bd && c.length > best.length)) { bd = v; best = c; } }
+  return bd <= ([...best].length >= 3 ? 1 : 0) ? best : '';
+}
+function mostCommon(arr){ const m = {}; arr.forEach(x => m[x] = (m[x] || 0) + 1); return Object.entries(m).sort((a, b) => b[1] - a[1])[0]?.[0] || ''; }
 async function readClassText(cw, inv, n){
   const x = n.x0, y = n.y0, h = Math.max(8, n.y1 - n.y0);
   const white = [...new Set(CLASSES.join(''))].join('');
   await cw.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: white });
-  let best = '', bestConf = -1;
+  const exact = [], near = [];
   for (const a of [4.9, 5.2, 4.6, 4.3, 4.0, 3.7, 3.4]) {
     const cv = cutLine(inv, x - 2.4 * h, y - a * h, x + 11 * h, y - (a - 1.7) * h); if (!cv) continue;
     const { data } = await cw.recognize(cv);
     const t = String(data.text || '').replace(/\s+/g, '');
-    if (CLASSES.includes(t)) {
-      const conf = data.confidence || 0;
-      if (conf > bestConf) { best = t; bestConf = conf; }
-      if (conf > 80) break;
-    }
+    if (CLASSES.includes(t)) exact.push(t); else { const f = fuzzyClass(t); if (f) near.push(f); }
+    if (exact.length >= 2) break;
   }
-  return best;
+  return exact.length ? mostCommon(exact) : mostCommon(near);
 }
 async function readShot(blob){
   const m = $('ocrMsg'); m.className = 'msg'; m.textContent = '讀取截圖中…';
