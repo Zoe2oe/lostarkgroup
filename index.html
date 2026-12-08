@@ -189,8 +189,28 @@ async function readShot(blob){
     const w = await engWorker(m);
     const { g, inv } = await grayBig(blob);
     m.textContent = '尋找角色卡片…';
-    const { data } = await w.recognize(inv);
-    const W = (data.words || []).filter(x => x.text.trim()).map(x => ({ t: x.text, x0: x.bbox.x0, y0: x.bbox.y0, x1: x.bbox.x1, y1: x.bbox.y1 }));
+    const fixNum = t => /\d/.test(t) ? t.replace(/[Oo]/g, '0').replace(/[lI|]/g, '1').replace(/[:;]/g, '.') : t;
+    const toW = d => {
+      const ws = (d.words || []).filter(x => x.text.trim()).map(x => ({ t: fixNum(x.text), x0: x.bbox.x0, y0: x.bbox.y0, x1: x.bbox.x1, y1: x.bbox.y1 }));
+      // 把被拆開的數字接回去，例如「1730」「.00」
+      for (let i = 0; i < ws.length - 1; i++) {
+        const a = ws[i], b = ws[i + 1], h = a.y1 - a.y0;
+        if (/^\d{4}\.?$/.test(a.t) && /^\.?\d{2}$/.test(b.t) && Math.abs(a.y0 - b.y0) < h && b.x0 - a.x1 < h) { a.t = a.t.replace('.', '') + '.' + b.t.replace('.', ''); a.x1 = b.x1; ws.splice(i + 1, 1); }
+      }
+      return ws;
+    };
+    await w.setParameters({ tessedit_pageseg_mode: '3' });
+    const W = toW((await w.recognize(inv)).data);
+    // 第二次：用沒反白的灰階圖再讀一次，補回第一次漏掉的裝等或 Lv
+    const key = x => /1[5-9]\d{2}[.,]\d{2}/.test(x.t) || /^[Ll1I|]v/.test(x.t);
+    m.textContent = '再檢查一次，避免漏掉…';
+    await w.setParameters({ tessedit_pageseg_mode: '11' });
+    const extra = toW((await w.recognize(g)).data).concat(toW((await w.recognize(inv)).data));
+    await w.setParameters({ tessedit_pageseg_mode: '3' });
+    for (const x of extra.filter(key)) {
+      const cx = (x.x0 + x.x1) / 2, cy = (x.y0 + x.y1) / 2, hh = x.y1 - x.y0;
+      if (!W.some(y => key(y) && Math.abs((y.x0 + y.x1) / 2 - cx) < hh * 2 && Math.abs((y.y0 + y.y1) / 2 - cy) < hh)) W.push(x);
+    }
     const lvs = W.filter(x => /^[Ll1I|]v/.test(x.t));
     const list = [];
     for (const n of W) {
