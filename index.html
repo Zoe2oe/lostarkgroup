@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>方舟排團工具</title>
+<meta name="description" content="命運方舟（Lost Ark）四幕與終幕的團本排團工具。上傳角色選擇畫面或角色面板截圖，自動讀出職業與裝等，依裝等門檻和 6 輸出 2 輔助的規則即時分成第幾團。每位使用者有自己的私人名單。類似公會排團表。">
+<style>
+  :root{color-scheme:light dark;--bg:light-dark(#f6f5f2,#1b1a18);--card:light-dark(#fff,#252321);--ink:light-dark(#1f1e1c,#eeeae4);--quiet:light-dark(#6b6862,#a19c94);--line:light-dark(#e2dfd8,#3a3733);--acc:light-dark(#b5532a,#e08a5f);--accbg:light-dark(#fbeee7,#3a2a21);--d:light-dark(#2f6fb3,#7fb0e8);--s:light-dark(#2e8a57,#6cc796);--warn:light-dark(#b3261e,#f08a83)}
+  :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+  input,select,button{min-height:40px}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;background:var(--bg);color:var(--ink);font-size:15px;line-height:1.5}
+  header{padding:20px 20px 8px;max-width:1100px;margin:0 auto}
+  h1{font-size:22px;margin:0 0 4px}
+  .sub{color:var(--quiet);font-size:13px}
+  main{max-width:1100px;margin:0 auto;padding:8px 20px 40px;display:grid;gap:16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+  h2{font-size:17px;margin:0 0 12px}
+  .row{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+  label{display:flex;flex-direction:column;font-size:12px;color:var(--quiet);gap:4px}
+  input,select{font:inherit;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);min-width:0}
+  button{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+  button.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+  button:disabled{opacity:.5;cursor:default}
+  .drop{border:2px dashed var(--line);border-radius:10px;padding:14px;text-align:center;color:var(--quiet);cursor:pointer}
+  .drop.over{border-color:var(--acc);background:var(--accbg)}
+  .msg{font-size:13px;color:var(--quiet);min-height:20px;margin-top:8px}
+  .msg.err{color:var(--warn)}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  th,td{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line);vertical-align:middle}
+  th{font-size:12px;color:var(--quiet);font-weight:600}
+  td input,td select{padding:4px 6px;width:100%}
+  .tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:600}
+  .tag.D{color:var(--d);border:1px solid var(--d)}
+  .tag.S{color:var(--s);border:1px solid var(--s)}
+  .raids{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+  .grp{border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+  .grp h3{font-size:14px;margin:0 0 6px;display:flex;justify-content:space-between}
+  .grp ul{list-style:none;margin:0;padding:0;font-size:13px}
+  .grp li{display:flex;justify-content:space-between;gap:6px;padding:2px 0}
+  .grp li.miss{color:var(--warn)}
+  .sec{font-size:15px;font-weight:700;margin:14px 0 8px;padding-left:8px;border-left:4px solid var(--acc)}
+  .empty{color:var(--quiet);font-size:13px}
+  .scroll{overflow-x:auto}
+  .x{border:none;background:none;color:var(--quiet);padding:4px 6px}
+  .help{font-size:13px;color:var(--quiet);margin:0 0 10px}
+</style>
+</head>
+<body>
+<header>
+  <h1>方舟排團工具</h1>
+  <div class="sub">四幕／終幕 ・ 每團 6 輸出 2 輔助（6D2S）・ 同一位玩家的角色不會排進同一團</div>
+  <div class="sub" id="mode" style="margin-top:4px"></div>
+</header>
+<main>
+  <section class="card">
+    <h2>新增角色</h2>
+    <p class="help">先填「玩家」名字，再上傳截圖（點、拖曳或 Ctrl+V 貼上）。角色選擇畫面一次多隻也可以，會自動辨識角色名、職業和裝等；辨識可能有錯字，加入前請確認。也可以直接手動填。</p>
+    <div class="drop" id="drop">點這裡或把截圖拖進來<input type="file" id="file" accept="image/*" hidden></div>
+    <div class="msg" id="ocrMsg"></div>
+    <div id="batch" hidden style="margin-top:8px"></div>
+    <div class="row" style="margin-top:8px">
+      <label>玩家（誰的角色）<input id="fOwner" placeholder="例如：小明" size="10"></label>
+      <label>角色名<input id="fName" size="12"></label>
+      <label>職業<input id="fCls" list="clsList" size="10"></label>
+      <label>裝等<input id="fIlvl" type="number" step="0.01" style="width:100px"></label>
+      <label>定位<select id="fRole"><option value="D">輸出 D</option><option value="S">輔助 S</option></select></label>
+      <button class="primary" id="addBtn">加入</button>
+    </div>
+    <div class="msg" id="addMsg"></div>
+    <datalist id="clsList"></datalist>
+  </section>
+
+  <section class="card">
+    <h2>角色名單 <span class="sub" id="count"></span></h2>
+    <p class="help">「四幕」「終幕」欄選這隻角色要打哪個難度，只會出現裝等夠的選項。改了會自動存，排團結果會立刻更新。</p>
+    <div class="scroll"><table>
+      <thead><tr><th>玩家</th><th>角色名</th><th>職業</th><th>定位</th><th>裝等</th><th>四幕</th><th>終幕</th><th></th></tr></thead>
+      <tbody id="tbody"><tr><td colspan="8" class="empty">載入中…</td></tr></tbody>
+    </table></div>
+    <div class="row" style="margin-top:10px"><button id="expBtn">匯出備份</button><button id="impBtn">匯入名單</button><input type="file" id="impFile" accept=".json,application/json" hidden></div>
+    <div class="msg" id="listMsg"></div>
+  </section>
+
+  <section class="card">
+    <h2>排團結果</h2>
+    <p class="help">依名單即時排，裝等高的優先排在前面的團。缺的位置會標紅色。</p>
+    <button id="copyBtn" style="margin-bottom:10px">複製排團結果（貼到 Discord／LINE）</button> <span class="sub" id="copyMsg"></span>
+    <div id="result" class="empty">還沒有角色。</div>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+const RAIDS = [
+  {key:'a4', name:'四幕', diffs:[{d:'H',label:'困難',min:1720},{d:'N',label:'普通',min:1700}]},
+  {key:'kz', name:'終幕・卡傑洛斯', diffs:[{d:'H',label:'困難',min:1730},{d:'N',label:'普通',min:1710}]}
+];
+const SUPPORT = ['吟遊詩人','聖騎士','畫家','畫師','繪師','女武神','Bard','Paladin','Artist','Valkyrie'];
+const CLASSES = ['狂戰士','毀滅者','槍術士','聖騎士','屠殺者','女武神','神聖騎士','戰鬥大師','氣功師','拳霸','格鬥士','槍術大師','武術家','鬥士','惡魔獵人','神槍手','重砲手','機甲師','槍炮兵','魔法師','秘術師','吟遊詩人','召喚師','元素師','暗殺者','死神','惡魔使者','女巫','月光使者','畫師','畫家','氣象術士','幻獸師','半魔人','召喚師','鐮刀','督軍','拳剎','鬥士','格鬥大師','吟遊詩人'];
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '');
+let db = null, chars = [], loaded = false;
+
+(function(){ const dl = $('clsList'); CLASSES.forEach(c => { const o = document.createElement('option'); o.value = c; dl.appendChild(o); }); })();
+try { const o = localStorage.getItem('raidOwner'); if (o) $('fOwner').value = o; } catch(e) {}
+
+function defaultRole(cls){ return SUPPORT.some(s => (cls||'').includes(s)) ? 'S' : 'D'; }
+function eligible(raid, ilvl){ return raid.diffs.filter(x => ilvl >= x.min); }
+function defaultPick(raid, ilvl){ const e = eligible(raid, ilvl); return e.length ? e[0].d : ''; }
+function validPick(raid, ilvl, v){ return eligible(raid, ilvl).some(x => x.d === v) ? v : ''; }
+
+$('fCls').addEventListener('change', () => { $('fRole').value = defaultRole($('fCls').value); });
+
+// ---------- 截圖辨識 ----------
+const drop = $('drop'), file = $('file');
+drop.addEventListener('click', () => file.click());
+drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files[0]) readShot(e.dataTransfer.files[0]); });
+file.addEventListener('change', () => { if (file.files[0]) readShot(file.files[0]); file.value = ''; });
+document.addEventListener('paste', e => { const it = [...(e.clipboardData?.items||[])].find(i => i.type.startsWith('image/')); if (it) readShot(it.getAsFile()); });
+
+// ---------- 截圖辨識（Tesseract，在瀏覽器內執行，免費）----------
+let ocrWorker = null;
+async function getWorker(m){
+  if (ocrWorker) return ocrWorker;
+  if (!window.Tesseract) throw new Error('nolib');
+  m.textContent = '第一次使用要下載辨識資料（約 10–20 MB），請稍候…';
+  ocrWorker = await Tesseract.createWorker(['chi_tra','eng'], 1, { logger: x => { if (x.status === 'recognizing text') m.textContent = '辨識中… ' + Math.round(x.progress * 100) + '%'; } });
+  return ocrWorker;
+}
+async function prep(blob){
+  const img = await createImageBitmap(blob);
+  const k = img.width < 1600 ? 2 : 1;
+  const cv = document.createElement('canvas'); cv.width = img.width * k; cv.height = img.height * k;
+  const g = cv.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, cv.width, cv.height);
+  const d = g.getImageData(0, 0, cv.width, cv.height), px = d.data;
+  for (let i = 0; i < px.length; i += 4) { const v = 255 - (px[i] * .3 + px[i+1] * .59 + px[i+2] * .11); px[i] = px[i+1] = px[i+2] = v; }
+  g.putImageData(d, 0, 0);
+  return cv;
+}
+const clean = t => String(t || '').replace(/\s+/g, '').trim();
+function matchClass(t){
+  const x = clean(t); if (!x) return '';
+  const hit = CLASSES.find(c => x.includes(c)) || CLASSES.find(c => c.length >= 2 && [...c].filter(ch => x.includes(ch)).length >= c.length - 1);
+  return hit || x;
+}
+function parseCards(words){
+  const W = words.map(w => ({ t: String(w.text || ''), x0: w.bbox.x0, y0: w.bbox.y0, x1: w.bbox.x1, y1: w.bbox.y1 }));
+  const lv = W.filter(w => /1[5-9]\d{2}[.,]\d{2}/.test(w.t));
+  const out = [];
+  for (const n of lv) {
+    const h = Math.max(8, n.y1 - n.y0);
+    const area = W.filter(w => w !== n && w.y1 <= n.y0 - h * 0.2 && w.y0 >= n.y0 - h * 4.2 && w.x0 >= n.x0 - h * 5 && w.x0 <= n.x0 + h * 14 && !/^Lv/i.test(w.t));
+    area.sort((a, b) => a.y0 - b.y0);
+    const lines = [];
+    for (const w of area) { const L = lines.find(l => Math.abs(l.y - w.y0) < h * 0.6); if (L) L.w.push(w); else lines.push({ y: w.y0, w: [w] }); }
+    lines.forEach(l => l.w.sort((a, b) => a.x0 - b.x0));
+    const txt = l => l ? l.w.map(w => w.t).join('').replace(/[|丨]/g, '').trim() : '';
+    const last2 = lines.slice(-2);
+    const cls = last2.length === 2 ? txt(last2[0]) : '';
+    const name = txt(last2.at(-1));
+    out.push({ name, className: matchClass(cls), itemLevel: Number(n.t.match(/1[5-9]\d{2}[.,]\d{2}/)[0].replace(',', '.')) });
+  }
+  return out;
+}
+async function readShot(blob){
+  const m = $('ocrMsg'); m.className = 'msg'; m.textContent = '讀取截圖中…';
+  try {
+    const w = await getWorker(m);
+    const cv = await prep(blob);
+    const { data } = await w.recognize(cv);
+    const list = parseCards(data.words || []);
+    if (list.length === 1) {
+      const c = list[0];
+      if (c.name) $('fName').value = c.name;
+      if (c.className) { $('fCls').value = c.className; $('fRole').value = defaultRole(c.className); }
+      $('fIlvl').value = c.itemLevel;
+      m.textContent = '讀好了，請確認內容（自動辨識可能有錯字）後按「加入」。';
+    } else if (list.length > 1) {
+      showBatch(list); m.textContent = `讀到 ${list.length} 隻角色。自動辨識可能有錯字，請確認後按「全部加入」。`;
+    } else { m.className = 'msg err'; m.textContent = '找不到裝等數字，請換一張清楚一點的截圖，或手動填寫。'; }
+  } catch(e) {
+    m.className = 'msg err';
+    m.textContent = e && e.message === 'nolib' ? '辨識程式載入失敗（可能沒有網路），請手動填寫。' : '辨識失敗，請手動填寫。';
+  }
+}
+
+function showBatch(list){
+  const box = $('batch'); box.innerHTML = ''; box.hidden = false;
+  const t = document.createElement('table');
+  t.innerHTML = '<thead><tr><th>加入</th><th>角色名</th><th>職業</th><th>定位</th><th>裝等</th></tr></thead>';
+  const tb = document.createElement('tbody'); t.appendChild(tb);
+  const rows = list.map(c => {
+    const tr = document.createElement('tr');
+    const ck = document.createElement('input'); ck.type = 'checkbox'; ck.checked = true; ck.style.minHeight = '20px';
+    const n = document.createElement('input'); n.value = String(c.name || '');
+    const cl = document.createElement('input'); cl.value = String(c.className || ''); cl.setAttribute('list','clsList');
+    const r = document.createElement('select'); [['D','輸出'],['S','輔助']].forEach(([v,x]) => { const o = document.createElement('option'); o.value = v; o.textContent = x; r.appendChild(o); }); r.value = defaultRole(cl.value);
+    cl.addEventListener('change', () => { r.value = defaultRole(cl.value); });
+    const il = document.createElement('input'); il.type = 'number'; il.step = '0.01'; il.value = Number(c.itemLevel) || ''; il.style.width = '90px';
+    [ck,n,cl,r,il].forEach(e => { const td = document.createElement('td'); td.appendChild(e); tr.appendChild(td); });
+    tb.appendChild(tr); return {ck,n,cl,r,il};
+  });
+  const wrap = document.createElement('div'); wrap.className = 'scroll'; wrap.appendChild(t); box.appendChild(wrap);
+  const b = document.createElement('button'); b.className = 'primary'; b.textContent = '全部加入'; b.style.marginTop = '10px';
+  b.addEventListener('click', async () => {
+    const m = $('addMsg'); m.className = 'msg';
+    const owner = $('fOwner').value.trim();
+    if (!owner) { m.className = 'msg err'; m.textContent = '先在上面填「玩家」名字。'; $('fOwner').focus(); return; }
+    if (!db) { m.className = 'msg err'; m.textContent = '目前無法儲存。'; return; }
+    try { localStorage.setItem('raidOwner', owner); } catch(e) {}
+    b.disabled = true; let ok = 0;
+    for (const x of rows) {
+      const ilvl = Number(x.il.value), name = x.n.value.trim();
+      if (!x.ck.checked || !name || !ilvl) continue;
+      const id = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
+      try { await putDoc(id, { owner, name, cls: x.cl.value.trim(), role: x.r.value, ilvl, a4: defaultPick(RAIDS[0], ilvl), kz: defaultPick(RAIDS[1], ilvl), at: Date.now() }); ok++; } catch(e) {}
+    }
+    m.textContent = `已加入 ${ok} 隻角色。`; box.hidden = true; box.innerHTML = ''; $('ocrMsg').textContent = ''; b.disabled = false;
+  });
+  box.appendChild(b);
+}
+
+// ---------- 資料（存在這台裝置的瀏覽器）----------
+const LS = 'arkRaidChars_v1';
+function lsLoad(){ try { const v = JSON.parse(localStorage.getItem(LS) || '[]'); return Array.isArray(v) ? v : []; } catch(e) { return []; } }
+function lsSave(){ try { localStorage.setItem(LS, JSON.stringify(chars)); } catch(e) { $('listMsg').className = 'msg err'; $('listMsg').textContent = '這個瀏覽器無法儲存，重新整理後資料會不見，請記得匯出備份。'; } }
+async function putDoc(id, data){ const i = chars.findIndex(c => c.id === id); const row = { id, ...data }; if (i >= 0) chars[i] = row; else chars.push(row); lsSave(); render(); }
+async function delDoc(id){ chars = chars.filter(c => c.id !== id); lsSave(); render(); }
+db = true; chars = lsLoad(); loaded = true;
+$('mode').textContent = '名單只存在你這台裝置的瀏覽器裡，別人看不到。換電腦或清除瀏覽器資料前，請先「匯出備份」。';
+render();
+$('expBtn').addEventListener('click', () => {
+  const blob = new Blob([JSON.stringify(chars, null, 1)], { type: 'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = '方舟排團名單.json'; document.body.appendChild(a); a.click(); a.remove();
+});
+$('impBtn').addEventListener('click', () => $('impFile').click());
+$('impFile').addEventListener('change', async () => {
+  const f = $('impFile').files[0]; $('impFile').value = ''; if (!f) return;
+  try {
+    const v = JSON.parse(await f.text()); if (!Array.isArray(v)) throw 0;
+    const ok = v.filter(c => c && c.name && Number(c.ilvl) > 0).map(c => ({ id: String(c.id || ('c' + Math.random().toString(36).slice(2, 10))), owner: String(c.owner || ''), name: String(c.name), cls: String(c.cls || ''), role: c.role === 'S' ? 'S' : 'D', ilvl: Number(c.ilvl), a4: String(c.a4 || ''), kz: String(c.kz || ''), at: Number(c.at) || Date.now() }));
+    const ids = new Set(chars.map(c => c.id)); ok.forEach(c => { if (!ids.has(c.id)) chars.push(c); });
+    lsSave(); render(); $('listMsg').className = 'msg'; $('listMsg').textContent = `匯入 ${ok.length} 隻角色。`;
+  } catch(e) { $('listMsg').className = 'msg err'; $('listMsg').textContent = '檔案格式不對，無法匯入。'; }
+});
+
+function showEmpty(t){ const tr = document.createElement('tr'); const td = document.createElement('td'); td.colSpan = 8; td.className = 'empty'; td.textContent = t; tr.appendChild(td); $('tbody').appendChild(tr); }
+
+$('addBtn').addEventListener('click', async () => {
+  const m = $('addMsg'); m.className = 'msg';
+  const owner = $('fOwner').value.trim(), name = $('fName').value.trim(), cls = $('fCls').value.trim(), ilvl = Number($('fIlvl').value), role = $('fRole').value;
+  if (!owner || !name || !ilvl) { m.className = 'msg err'; m.textContent = '玩家、角色名、裝等都要填。'; return; }
+  if (!db) { m.className = 'msg err'; m.textContent = '目前無法儲存。'; return; }
+  try { localStorage.setItem('raidOwner', owner); } catch(e) {}
+  const id = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
+  const doc = { owner, name, cls, role, ilvl, a4: defaultPick(RAIDS[0], ilvl), kz: defaultPick(RAIDS[1], ilvl), at: Date.now() };
+  $('addBtn').disabled = true;
+  try { await putDoc(id, doc); m.textContent = '已加入 ' + name + '。'; $('fName').value = ''; $('fCls').value = ''; $('fIlvl').value = ''; $('ocrMsg').textContent = ''; }
+  catch(e) { m.className = 'msg err'; m.textContent = '儲存失敗，請再試一次。'; }
+  $('addBtn').disabled = false;
+});
+
+async function save(c, patch){
+  const next = { ...c, ...patch }; delete next.id;
+  next.a4 = validPick(RAIDS[0], Number(next.ilvl), next.a4);
+  next.kz = validPick(RAIDS[1], Number(next.ilvl), next.kz);
+  try { await putDoc(c.id, next); }
+  catch(e) { $('listMsg').className = 'msg err'; $('listMsg').textContent = '儲存失敗，請再試一次。'; }
+}
+async function remove(c, btn){
+  if (btn.dataset.armed !== '1') { btn.dataset.armed = '1'; btn.textContent = '確定刪除？'; btn.style.color = 'var(--warn)'; setTimeout(() => { btn.dataset.armed = ''; btn.textContent = '刪除'; btn.style.color = ''; }, 3000); return; }
+  try { await delDoc(c.id); } catch(e) { $('listMsg').className = 'msg err'; $('listMsg').textContent = '刪除失敗。'; }
+}
+
+// ---------- 畫面 ----------
+function cellInput(c, field, type){
+  const i = document.createElement('input'); i.value = esc(c[field]); if (type) { i.type = type; i.step = '0.01'; }
+  i.addEventListener('change', () => { const v = type ? Number(i.value) : i.value.trim(); if (v === c[field] || (!type && !v)) return; const p = {[field]: v}; if (field === 'ilvl') { p.a4 = c.a4 || defaultPick(RAIDS[0], v); p.kz = c.kz || defaultPick(RAIDS[1], v); } save(c, p); });
+  return i;
+}
+function render(){
+  const tb = $('tbody'); tb.innerHTML = '';
+  $('count').textContent = chars.length ? `共 ${chars.length} 隻（輸出 ${chars.filter(c=>c.role!=='S').length}・輔助 ${chars.filter(c=>c.role==='S').length}）` : '';
+  if (!chars.length) { showEmpty('還沒有角色，從上面新增。'); renderResult(); return; }
+  const list = [...chars].sort((a,b) => esc(a.owner).localeCompare(esc(b.owner)) || b.ilvl - a.ilvl);
+  for (const c of list) {
+    const tr = document.createElement('tr');
+    const td = el => { const t = document.createElement('td'); t.appendChild(el); tr.appendChild(t); };
+    td(cellInput(c,'owner')); td(cellInput(c,'name'));
+    const ci = cellInput(c,'cls'); ci.setAttribute('list','clsList'); td(ci);
+    const rs = document.createElement('select'); [['D','輸出'],['S','輔助']].forEach(([v,t]) => { const o = document.createElement('option'); o.value = v; o.textContent = t; rs.appendChild(o); }); rs.value = c.role === 'S' ? 'S' : 'D';
+    rs.addEventListener('change', () => save(c, {role: rs.value})); td(rs);
+    const li = cellInput(c,'ilvl','number'); li.style.width = '90px'; td(li);
+    for (const r of RAIDS) {
+      const s = document.createElement('select');
+      const none = document.createElement('option'); none.value = ''; none.textContent = '不打'; s.appendChild(none);
+      eligible(r, Number(c.ilvl)).forEach(x => { const o = document.createElement('option'); o.value = x.d; o.textContent = x.label; s.appendChild(o); });
+      s.value = validPick(r, Number(c.ilvl), c[r.key]);
+      s.addEventListener('change', () => save(c, {[r.key]: s.value})); td(s);
+    }
+    const x = document.createElement('button'); x.className = 'x'; x.textContent = '刪除'; x.addEventListener('click', () => remove(c, x)); td(x);
+    tb.appendChild(tr);
+  }
+  renderResult();
+}
+
+function makeGroups(members){
+  const S = members.filter(c => c.role === 'S').sort((a,b)=>b.ilvl-a.ilvl);
+  const D = members.filter(c => c.role !== 'S').sort((a,b)=>b.ilvl-a.ilvl);
+  const groups = [], left = [];
+  while (S.length || D.length) {
+    const g = { S:[], D:[] }, owners = new Set();
+    const take = (pool, arr, n) => { for (let i = 0; i < pool.length && arr.length < n; ) { if (!owners.has(pool[i].owner)) { owners.add(pool[i].owner); arr.push(pool.splice(i,1)[0]); } else i++; } };
+    take(S, g.S, 2); take(D, g.D, 6);
+    if (!g.S.length && !g.D.length) { left.push(...S, ...D); break; }
+    groups.push(g);
+  }
+  return { groups, left };
+}
+function li(c, miss){
+  const l = document.createElement('li'); if (miss) { l.className = 'miss'; l.textContent = miss; return l; }
+  const a = document.createElement('span'); a.textContent = `${c.name}（${c.owner}）`;
+  const b = document.createElement('span'); b.textContent = `${c.cls || ''} ${Number(c.ilvl).toFixed(0)}`; b.style.color = 'var(--quiet)';
+  l.appendChild(a); l.appendChild(b); return l;
+}
+let copyText = '';
+function renderResult(){
+  const box = $('result'); box.innerHTML = ''; box.className = '';
+  let any = false; const lines = [];
+  for (const r of RAIDS) for (const d of r.diffs) {
+    const members = chars.filter(c => c[r.key] === d.d);
+    if (!members.length) continue;
+    any = true;
+    const h = document.createElement('div'); h.className = 'sec'; h.textContent = `${r.name}・${d.label}（${d.min}+）・ ${members.length} 隻`; box.appendChild(h);
+    const { groups, left } = makeGroups(members);
+    lines.push(`【${r.name}・${d.label}】`);
+    groups.forEach((g, i) => { lines.push(`第 ${i+1} 團（${g.D.length}D ${g.S.length}S）`); [...g.S, ...g.D].forEach(c => lines.push(`  ${c.role === 'S' ? '輔' : '輸'} ${c.name}／${c.cls || ''} ${Number(c.ilvl).toFixed(0)}（${c.owner}）`)); });
+    lines.push('');
+    const wrap = document.createElement('div'); wrap.className = 'raids';
+    groups.forEach((g, i) => {
+      const card = document.createElement('div'); card.className = 'grp';
+      const t = document.createElement('h3'); const tt = document.createElement('span'); tt.textContent = `第 ${i+1} 團`;
+      const st = document.createElement('span'); st.className = 'sub'; const full = g.D.length === 6 && g.S.length === 2; st.textContent = full ? '滿團' : `${g.D.length}D ${g.S.length}S`; if (!full) st.style.color = 'var(--warn)';
+      t.appendChild(tt); t.appendChild(st); card.appendChild(t);
+      const ul = document.createElement('ul');
+      const lab = (txt, cls) => { const x = document.createElement('li'); const s = document.createElement('span'); s.className = 'tag ' + cls; s.textContent = txt; x.appendChild(s); return x; };
+      ul.appendChild(lab('輔助','S')); g.S.forEach(c => ul.appendChild(li(c))); for (let k = g.S.length; k < 2; k++) ul.appendChild(li(null, '缺輔助'));
+      ul.appendChild(lab('輸出','D')); g.D.forEach(c => ul.appendChild(li(c))); for (let k = g.D.length; k < 6; k++) ul.appendChild(li(null, '缺輸出'));
+      card.appendChild(ul); wrap.appendChild(card);
+    });
+    box.appendChild(wrap);
+    if (left.length) { const p = document.createElement('p'); p.className = 'msg err'; p.textContent = '排不進去（同一玩家角色太多）：' + left.map(c => c.name).join('、'); box.appendChild(p); }
+  }
+  if (!any) { box.className = 'empty'; box.textContent = '還沒有角色報名任何副本。'; }
+  copyText = lines.join('\n').trim();
+}
+$('copyBtn').addEventListener('click', async () => {
+  if (!copyText) { $('copyMsg').textContent = '還沒有結果可以複製。'; return; }
+  try { await navigator.clipboard.writeText(copyText); $('copyMsg').textContent = '已複製。'; } catch(e) { $('copyMsg').textContent = '無法複製，請手動選取。'; }
+});
+</script>
+</body>
+</html>
