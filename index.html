@@ -106,7 +106,7 @@ const SUPPORT = ['吟遊詩人','聖騎士','畫家','畫師','繪師','女武�
 const CLASSES = ['狂戰士','毀滅者','槍術士','聖騎士','屠殺者','女武神','神聖騎士','戰鬥大師','氣功師','拳霸','格鬥士','槍術大師','武術家','鬥士','惡魔獵人','神槍手','重砲手','機甲師','槍炮兵','魔法師','秘術師','吟遊詩人','召喚師','元素師','暗殺者','死神','惡魔使者','女巫','月光使者','畫師','畫家','氣象術士','幻獸師','半魔人','召喚師','鐮刀','督軍','拳剎','鬥士','格鬥大師','吟遊詩人'];
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '');
-let db = null, chars = [], loaded = false;
+let db = null, chars = [], loaded = false, copyText = '';
 
 (function(){ const dl = $('clsList'); CLASSES.forEach(c => { const o = document.createElement('option'); o.value = c; dl.appendChild(o); }); })();
 try { const o = localStorage.getItem('raidOwner'); if (o) $('fOwner').value = o; } catch(e) {}
@@ -117,6 +117,16 @@ function defaultPick(raid, ilvl){ const e = eligible(raid, ilvl); return e.lengt
 function validPick(raid, ilvl, v){ return eligible(raid, ilvl).some(x => x.d === v) ? v : ''; }
 
 $('fCls').addEventListener('change', () => { $('fRole').value = defaultRole($('fCls').value); });
+
+// ---------- 接收截圖（點擊、拖曳、貼上）----------
+const drop = $('drop'), file = $('file');
+drop.addEventListener('click', e => { if (e.target !== file) file.click(); });
+drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) readShot(f); });
+file.addEventListener('click', e => e.stopPropagation());
+file.addEventListener('change', () => { if (file.files[0]) readShot(file.files[0]); file.value = ''; });
+document.addEventListener('paste', e => { const it = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith('image/')); if (it) readShot(it.getAsFile()); });
 
 // ---------- 截圖辨識（免費、在瀏覽器內執行）----------
 // 裝等：英文文字辨識找出數字。職業：比對職業圖示（遊戲圖示固定，比讀文字穩）。角色名：自動用「職業＋裝等」。
@@ -384,7 +394,6 @@ function li(c, miss){
   const b = document.createElement('span'); b.textContent = `${c.cls || ''} ${Number(c.ilvl).toFixed(0)}`; b.style.color = 'var(--quiet)';
   l.appendChild(a); l.appendChild(b); return l;
 }
-let copyText = '';
 function renderResult(){
   const box = $('result'); box.innerHTML = ''; box.className = '';
   let any = false; const lines = [];
