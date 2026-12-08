@@ -279,6 +279,29 @@ async function readShot(blob){
       const cx = (x.x0 + x.x1) / 2, cy = (x.y0 + x.y1) / 2, hh = x.y1 - x.y0;
       if (!W.some(y => key(y) && Math.abs((y.x0 + y.x1) / 2 - cx) < hh * 2 && Math.abs((y.y0 + y.y1) / 2 - cy) < hh)) W.push(x);
     }
+    // 補漏：卡片排成整齊的格子，找出格子裡沒讀到裝等的位置，再針對那個位置讀數字
+    {
+      const isNum = x => /1[5-9]\d{2}[.,]\d{2}/.test(x.t);
+      const nums = W.filter(isNum);
+      if (nums.length >= 2) {
+        const h = nums.reduce((t, x) => t + (x.y1 - x.y0), 0) / nums.length;
+        const cluster = (vals, tol) => { const out = []; [...vals].sort((a, b) => a - b).forEach(v => { const c = out.at(-1); if (c && Math.abs(c.at(-1) - v) < tol) c.push(v); else out.push([v]); }); return out.map(c => c.reduce((a, b) => a + b, 0) / c.length); };
+        const xs = cluster(nums.map(x => x.x0), h * 3), ys = cluster(nums.map(x => x.y0), h * 2);
+        const holes = [];
+        for (const X of xs) for (const Y of ys) if (!nums.some(x => Math.abs(x.x0 - X) < h * 3 && Math.abs(x.y0 - Y) < h * 2)) holes.push([X, Y]);
+        if (holes.length) {
+          m.textContent = '補讀漏掉的角色…';
+          await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '0123456789.' });
+          for (const [X, Y] of holes) {
+            const cv = cutLine(inv, X - h, Y - 0.6 * h, X + 7 * h, Y + 1.6 * h); if (!cv) continue;
+            const t = String((await w.recognize(cv)).data.text || '').replace(/\s+/g, '');
+            const mm = t.match(/1[5-9]\d{2}[.,]?\d{2}/);
+            if (mm) { const v = mm[0].includes('.') ? mm[0] : mm[0].slice(0, 4) + '.' + mm[0].slice(4); W.push({ t: v, x0: X, y0: Y, x1: X + 5 * h, y1: Y + h }); }
+          }
+          await w.setParameters({ tessedit_pageseg_mode: '3', tessedit_char_whitelist: '' });
+        }
+      }
+    }
     const lvs = W.filter(x => /^[Ll1I|]v/.test(x.t));
     const list = []; let cw = null;
     for (const n of W) {
@@ -304,7 +327,7 @@ async function readShot(blob){
     if (!list.length) { m.className = 'msg err'; m.textContent = '找不到裝等數字，請換一張清楚一點的截圖，或用下面的「文字快速輸入」。'; return; }
     showBatch(list);
     const unknown = list.filter(c => !c.className).length;
-    m.textContent = `讀到 ${list.length} 隻角色` + (unknown ? `，其中 ${unknown} 隻認不出職業，請選一下（選過會記住）` : '') + '。被「登入中」擋住的角色讀不到，請另外加。';
+    m.textContent = `讀到 ${list.length} 隻角色` + (unknown ? `，其中 ${unknown} 隻認不出職業，請選一下（選過會記住）` : '') + '。「登入中」的角色可能讀不到或讀不完整，請確認或另外補填。';
   } catch(e) {
     console.warn(e);
     m.className = 'msg err';
