@@ -113,121 +113,101 @@ function validPick(raid, ilvl, v){ return eligible(raid, ilvl).some(x => x.d ===
 
 $('fCls').addEventListener('change', () => { $('fRole').value = defaultRole($('fCls').value); });
 
-// ---------- 截圖辨識 ----------
-const drop = $('drop'), file = $('file');
-drop.addEventListener('click', () => file.click());
-drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
-drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files[0]) readShot(e.dataTransfer.files[0]); });
-file.addEventListener('change', () => { if (file.files[0]) readShot(file.files[0]); file.value = ''; });
-document.addEventListener('paste', e => { const it = [...(e.clipboardData?.items||[])].find(i => i.type.startsWith('image/')); if (it) readShot(it.getAsFile()); });
-
 // ---------- 截圖辨識（Tesseract，在瀏覽器內執行，免費）----------
-let ocrWorker = null;
-async function getWorker(m){
-  if (ocrWorker) return ocrWorker;
+// 做法：先找出每張卡片的裝等數字，再以裝等為基準切出「職業」「角色名」兩行分別辨識；
+// 職業限定只用職業名稱裡的字，並嘗試幾個高度，選出能對上職業清單的那一個。
+const W = {};
+async function worker(lang, m){
+  if (W[lang]) return W[lang];
   if (!window.Tesseract) throw new Error('nolib');
-  m.textContent = '第一次使用要下載辨識資料（約 10–20 MB），請稍候…';
-  ocrWorker = await Tesseract.createWorker(['chi_tra','eng'], 1, { logger: x => { if (x.status === 'recognizing text') m.textContent = '辨識中… ' + Math.round(x.progress * 100) + '%'; } });
-  return ocrWorker;
+  m.textContent = '第一次使用要下載辨識資料（約 20 MB），請稍候…';
+  W[lang] = await Tesseract.createWorker(lang, 1);
+  return W[lang];
 }
 async function prep(blob){
   const img = await createImageBitmap(blob);
-  const k = img.width < 1600 ? 2 : 1;
-  const cv = document.createElement('canvas'); cv.width = img.width * k; cv.height = img.height * k;
-  const g = cv.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, cv.width, cv.height);
+  const cv = document.createElement('canvas'); cv.width = img.width * 2; cv.height = img.height * 2;
+  const g = cv.getContext('2d', { willReadFrequently: true }); g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, cv.width, cv.height);
   const d = g.getImageData(0, 0, cv.width, cv.height), px = d.data;
-  for (let i = 0; i < px.length; i += 4) { const v = 255 - (px[i] * .3 + px[i+1] * .59 + px[i+2] * .11); px[i] = px[i+1] = px[i+2] = v; }
+  for (let i = 0; i < px.length; i += 4) { const v = 255 - (px[i] * .299 + px[i+1] * .587 + px[i+2] * .114); px[i] = px[i+1] = px[i+2] = v; }
   g.putImageData(d, 0, 0);
   return cv;
 }
-const clean = t => String(t || '').replace(/\s+/g, '').trim();
-let s2t = x => x;
-const ALIAS = {'画师':'畫師','画家':'畫家','幻兽师':'幻獸師','召唤师':'召喚師','吟游诗人':'吟遊詩人','圣骑士':'聖騎士','镰刀':'鐮刀','督军':'督軍','拳刹':'拳剎','斗士':'鬥士','格斗大师':'格鬥大師','气象术士':'氣象術士','狂战士':'狂戰士','毁灭者':'毀滅者','枪术士':'槍術士','屠杀者':'屠殺者','战斗大师':'戰鬥大師','气功师':'氣功師','枪术大师':'槍術大師','武术家':'武術家','恶魔猎人':'惡魔獵人','神枪手':'神槍手','重炮手':'重砲手','机甲师':'機甲師','魔法师':'魔法師','秘术师':'秘術師','元素师':'元素師','暗杀者':'暗殺者','恶魔使者':'惡魔使者'};
-function matchClass(t){
-  let x = clean(t); if (!x) return '';
-  for (const k in ALIAS) if (x.includes(k)) return ALIAS[k];
-  x = s2t(x);
-  let best = '', score = 0;
-  for (const c of CLASSES) {
-    if (x.includes(c)) return c;
-    const hit = [...c].filter(ch => x.includes(ch)).length / c.length;
-    if (hit > score) { score = hit; best = c; }
-  }
-  return score >= 0.5 ? best : x;
-}
-function parseCards(words){
-  const W = words.map(w => ({ t: String(w.text || ''), x0: w.bbox.x0, y0: w.bbox.y0, x1: w.bbox.x1, y1: w.bbox.y1 }));
-  const lv = W.filter(w => /1[5-9]\d{2}[.,]\d{2}/.test(w.t));
-  const out = [];
-  for (const n of lv) {
-    const h = Math.max(8, n.y1 - n.y0);
-    const area = W.filter(w => w !== n && w.y1 <= n.y0 - h * 0.2 && w.y0 >= n.y0 - h * 4.2 && w.x0 >= n.x0 - h * 5 && w.x0 <= n.x0 + h * 14 && !/^Lv/i.test(w.t));
-    area.sort((a, b) => a.y0 - b.y0);
-    const lines = [];
-    for (const w of area) { const L = lines.find(l => Math.abs(l.y - w.y0) < h * 0.6); if (L) L.w.push(w); else lines.push({ y: w.y0, w: [w] }); }
-    lines.forEach(l => l.w.sort((a, b) => a.x0 - b.x0));
-    const txt = l => l ? l.w.map(w => w.t).join('').replace(/[|丨]/g, '').trim() : '';
-    const last2 = lines.slice(-2);
-    const cls = last2.length === 2 ? txt(last2[0]) : '';
-    const name = txt(last2.at(-1));
-    out.push({ name, className: matchClass(cls), itemLevel: Number(n.t.match(/1[5-9]\d{2}[.,]\d{2}/)[0].replace(',', '.')) });
-  }
-  return out;
-}
-let paddle = null;
-function loadScript(src){ return new Promise((ok, no) => { const e = document.createElement('script'); e.src = src; e.onload = ok; e.onerror = no; document.head.appendChild(e); }); }
-async function getPaddle(m){
-  if (paddle) return paddle;
-  m.textContent = '第一次使用要下載辨識模型（約 20 MB），請稍候…';
-  const ort = await import('https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/+esm');
-  ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/';
-  const mod = await import('https://cdn.jsdelivr.net/npm/@gutenye/ocr-browser@1.4.9/+esm');
-  const base = 'https://cdn.jsdelivr.net/npm/@gutenye/ocr-models@1.4.2/assets/';
-  paddle = await mod.default.create({ models: { detectionPath: base + 'ch_PP-OCRv4_det_infer.onnx', recognitionPath: base + 'ch_PP-OCRv4_rec_infer.onnx', dictionaryPath: base + 'ppocr_keys_v1.txt' } });
-  try { await loadScript('https://cdn.jsdelivr.net/npm/opencc-js@1.0.5/dist/umd/cn2t.js'); const conv = OpenCC.Converter({ from: 'cn', to: 'tw' }); s2t = x => conv(String(x || '')); } catch(e) {}
-  return paddle;
-}
-async function upscale(blob){
-  const img = await createImageBitmap(blob);
-  const k = img.width < 1600 ? 2 : 1;
-  const cv = document.createElement('canvas'); cv.width = img.width * k; cv.height = img.height * k;
-  const g = cv.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, cv.width, cv.height);
+function cut(src, x0, y0, x1, y1){
+  x0 = Math.max(0, Math.round(x0)); y0 = Math.max(0, Math.round(y0)); x1 = Math.min(src.width, Math.round(x1)); y1 = Math.min(src.height, Math.round(y1));
+  const w = x1 - x0, h = y1 - y0; if (w < 4 || h < 4) return null;
+  const pad = 20, cv = document.createElement('canvas'); cv.width = w * 2 + pad * 2; cv.height = h * 2 + pad * 2;
+  const g = cv.getContext('2d', { willReadFrequently: true });
+  g.imageSmoothingQuality = 'high'; g.drawImage(src, x0, y0, w, h, pad, pad, w * 2, h * 2);
+  const d = g.getImageData(pad, pad, w * 2, h * 2), px = d.data, vals = [];
+  for (let i = 0; i < px.length; i += 4) vals.push(px[i]);
+  vals.sort((a, b) => a - b);
+  const lo = vals[Math.floor(vals.length * .02)], hi = vals[Math.floor(vals.length * .98)], k = 255 / Math.max(1, hi - lo);
+  for (let i = 0; i < px.length; i += 4) { const v = Math.max(0, Math.min(255, (px[i] - lo) * k)); px[i] = px[i+1] = px[i+2] = v; }
+  g.putImageData(d, pad, pad);
+  const c = g.getImageData(pad, pad, 1, 1).data[0];
+  g.fillStyle = `rgb(${c},${c},${c})`;
+  g.fillRect(0, 0, cv.width, pad); g.fillRect(0, cv.height - pad, cv.width, pad); g.fillRect(0, 0, pad, cv.height); g.fillRect(cv.width - pad, 0, pad, cv.height);
   return cv;
 }
-const fixName = t => /[一-鿿]/.test(t) ? s2t(t) : t;
-function fill(list, m, note){
-  list.forEach(c => { c.name = fixName(c.name); });
-  if (list.length === 1) {
-    const c = list[0];
-    if (c.name) $('fName').value = c.name;
-    if (c.className) { $('fCls').value = c.className; $('fRole').value = defaultRole(c.className); }
-    $('fIlvl').value = c.itemLevel;
-    m.textContent = '讀好了，請確認內容後按「加入」。' + note;
-  } else if (list.length > 1) {
-    showBatch(list); m.textContent = `讀到 ${list.length} 隻角色，請確認後按「全部加入」。` + note;
-  } else { m.className = 'msg err'; m.textContent = '找不到裝等數字，請換一張清楚一點的截圖，或手動填寫。'; }
+async function line(w, cv, white){
+  await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: white || '' });
+  const { data } = await w.recognize(cv);
+  const words = (data.words || []).filter(x => x.text.trim());
+  const conf = words.length ? words.reduce((t, x) => t + x.confidence, 0) / words.length : 0;
+  return { text: String(data.text || '').replace(/\s+/g, ' ').trim(), conf };
+}
+const CLASS_CHARS = () => [...new Set(CLASSES.join(''))].join('');
+function matchClass(t){
+  const x = String(t || '').replace(/\s+/g, ''); if (!x) return '';
+  if (CLASSES.includes(x)) return x;
+  let best = '', score = 0;
+  for (const c of CLASSES) { const hit = [...c].filter(ch => x.includes(ch)).length / Math.max(c.length, x.length); if (hit > score) { score = hit; best = c; } }
+  return score >= 0.5 ? best : x;
 }
 async function readShot(blob){
   const m = $('ocrMsg'); m.className = 'msg'; m.textContent = '讀取截圖中…';
-  const cv = await upscale(blob);
   try {
-    const ocr = await getPaddle(m);
-    m.textContent = '辨識中…';
-    const url = cv.toDataURL('image/png');
-    const r = await ocr.detect(url);
-    const words = (r.texts || []).map(t => ({ text: t.text, bbox: { x0: t.frame.left, y0: t.frame.top, x1: t.frame.left + t.frame.width, y1: t.frame.top + t.frame.height } }));
-    const list = parseCards(words);
-    if (list.length) { fill(list, m, '（名字可能有錯字）'); return; }
-  } catch(e) { console.warn('paddle', e); }
-  // 備用：Tesseract
-  try {
-    const w = await getWorker(m);
-    const { data } = await w.recognize(await prep(blob));
-    fill(parseCards(data.words || []), m, '（使用備用辨識，準確度較低，請仔細確認）');
+    const full = await worker('chi_tra+eng', m), chi = await worker('chi_tra', m), eng = await worker('eng', m);
+    const p = await prep(blob);
+    m.textContent = '尋找角色卡片…';
+    await full.setParameters({ tessedit_pageseg_mode: '3', tessedit_char_whitelist: '' });
+    const { data } = await full.recognize(p);
+    const nums = (data.words || []).filter(w => /1[5-9]\d{2}[.,]\d{2}/.test(w.text));
+    if (!nums.length) { m.className = 'msg err'; m.textContent = '找不到裝等數字，請換一張清楚一點的截圖，或手動填寫。'; return; }
+    const white = CLASS_CHARS(), list = [];
+    for (let i = 0; i < nums.length; i++) {
+      m.textContent = `辨識第 ${i + 1}／${nums.length} 隻…`;
+      const n = nums[i], x = n.bbox.x0, y = n.bbox.y0, h = Math.max(8, n.bbox.y1 - n.bbox.y0);
+      const box = (a, b) => cut(p, x - 2.4 * h, y - a * h, x + 11 * h, y - b * h);
+      let best = { text: '', score: -1, b: 2.8 };
+      for (const a of [5.2, 4.9, 4.6, 4.3, 4.0, 3.7, 3.4]) {
+        const cv = box(a, a - 1.7); if (!cv) continue;
+        const r = await line(chi, cv, white);
+        const t = r.text.replace(/\s+/g, '');
+        const sc = r.conf + (CLASSES.includes(t) ? 100 : 0);
+        if (sc > best.score) best = { text: t, score: sc, b: a - 1.7 };
+        if (CLASSES.includes(t) && r.conf > 80) break;
+      }
+      let name = '';
+      const nc = box(best.b + 0.1, 0.6);
+      if (nc) {
+        const A = await line(chi, nc), B = await line(eng, nc);
+        name = (A.conf >= B.conf - 10 ? A.text.replace(/\s+/g, '') : B.text).replace(/[|]/g, '').trim();
+      }
+      list.push({ name, className: matchClass(best.text), itemLevel: Number(n.text.match(/1[5-9]\d{2}[.,]\d{2}/)[0].replace(',', '.')) });
+    }
+    if (list.length === 1) {
+      const c = list[0];
+      if (c.name) $('fName').value = c.name;
+      if (c.className) { $('fCls').value = c.className; $('fRole').value = defaultRole(c.className); }
+      $('fIlvl').value = c.itemLevel;
+      m.textContent = '讀好了，請確認內容（角色名可能有錯字）後按「加入」。';
+    } else { showBatch(list); m.textContent = `讀到 ${list.length} 隻角色。角色名可能有錯字，請確認後按「全部加入」。被「登入中」擋住的角色讀不到，請手動加。`; }
   } catch(e) {
+    console.warn(e);
     m.className = 'msg err';
-    m.textContent = '辨識失敗（可能沒有網路），請手動填寫。';
+    m.textContent = e && e.message === 'nolib' ? '辨識程式載入失敗（可能沒有網路），請手動填寫。' : '辨識失敗，請手動填寫。';
   }
 }
 
