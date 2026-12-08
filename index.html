@@ -40,6 +40,15 @@
   .grp ul{list-style:none;margin:0;padding:0;font-size:13px}
   .grp li{display:flex;justify-content:space-between;gap:6px;padding:2px 0}
   .grp li.miss{color:var(--warn)}
+  .chip{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 8px!important;margin:3px 0;cursor:grab;touch-action:none;user-select:none;align-items:center}
+  .chip::before{content:'⠿';color:var(--quiet);margin-right:4px}
+  .chip.dup{border-color:var(--warn);background:color-mix(in srgb,var(--warn) 10%,var(--bg))}
+  .chip.dragging{opacity:.35}
+  .ghost{position:fixed;z-index:99;pointer-events:none;box-shadow:0 8px 24px rgba(0,0,0,.25);background:var(--card);opacity:.95;list-style:none}
+  .slot{border:1px dashed var(--line);border-radius:8px;padding:6px 8px!important;margin:3px 0}
+  .grp.over,.slot.over,.chip.over,.newgrp.over{outline:2px solid var(--acc);outline-offset:1px}
+  .newgrp{border:2px dashed var(--line);border-radius:10px;display:flex;align-items:center;justify-content:center;color:var(--quiet);font-size:13px;min-height:80px;padding:10px;text-align:center}
+  .warnline{color:var(--warn);font-size:12px;margin-top:4px}
   .sec{font-size:15px;font-weight:700;margin:14px 0 8px;padding-left:8px;border-left:4px solid var(--acc)}
   .empty{color:var(--quiet);font-size:13px}
   .scroll{overflow-x:auto}
@@ -61,6 +70,25 @@
   <div class="sub" id="mode" style="margin-top:4px"></div>
 </header>
 <main>
+  <section class="card" id="teamCard">
+    <h2>團隊共用</h2>
+    <div id="teamOff">
+      <p class="help">建立團隊後會得到一個專屬連結，把連結發給隊友，大家上傳截圖都會進到同一份名單，排團結果即時同步。</p>
+      <div class="row">
+        <label style="flex-direction:row;align-items:center;gap:6px;color:var(--ink)"><input type="checkbox" id="carry" checked style="min-height:0">把目前的名單一起帶進團隊</label>
+        <button class="primary" id="mkTeam">建立團隊</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label>已經有團隊連結或代碼？<input id="joinCode" placeholder="貼上連結或代碼" size="28"></label>
+        <button id="joinBtn">加入</button>
+      </div>
+    </div>
+    <div id="teamOn" hidden>
+      <p class="help">你正在使用團隊共用名單，有人新增或調整，大家的畫面都會即時更新。只把連結發給自己人，拿到連結的人都能修改。</p>
+      <div class="row"><input id="teamLink" readonly style="flex:1;min-width:220px"><button class="primary" id="copyLink">複製團隊連結</button><button id="leaveTeam">離開團隊（回本機模式）</button></div>
+    </div>
+    <div class="msg" id="teamMsg"></div>
+  </section>
   <section class="card">
     <h2>新增角色</h2>
     <p class="help">先填「玩家」名字，再上傳角色選擇畫面的截圖（點、拖曳或 Ctrl+V 貼上），會自動讀出每隻角色的職業和裝等，角色名自動用「職業＋裝等」。認不出的職業選一次，之後就會記住。</p>
@@ -96,7 +124,7 @@
 
   <section class="card">
     <h2>排團結果</h2>
-    <p class="help">依名單即時排，裝等高的優先排在前面的團。缺的位置會標紅色。</p>
+    <p class="help">依名單即時排，裝等高的優先排在前面的團。缺的位置會標紅色。<br>想換隊伍：按住角色拖到另一隻角色上＝兩人交換；拖到別團的空位或團卡上＝移過去；拖到「開新的一團」＝另開一團。調整過的會記住，按「重新自動排」可以還原。</p>
     <button id="copyBtn" style="margin-bottom:10px">複製排團結果（貼到 Discord／LINE）</button> <span class="sub" id="copyMsg"></span>
     <div id="result" class="empty">還沒有角色。</div>
   </section>
@@ -104,6 +132,10 @@
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script>
+// ====== 共用資料庫設定 ======
+// 把 Firebase 給你的設定貼在這裡（firebaseConfig 大括號裡的內容），沒貼的話只能用「本機模式」。
+const FIREBASE_CONFIG = null;
+// ============================
 const RAIDS = [
   {key:'a4', name:'四幕', diffs:[{d:'H',label:'困難',min:1720},{d:'N',label:'普通',min:1700}]},
   {key:'kz', name:'終幕・卡傑洛斯', diffs:[{d:'H',label:'困難',min:1730},{d:'N',label:'普通',min:1710}]}
@@ -115,6 +147,9 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '');
 let db = null, chars = [], loaded = false, copyText = '';
 const openOwners = new Set();
+const LAYOUT_KEY = 'arkRaidLayout_v1';
+let layout = {}, drag = null;
+try { layout = JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}') || {}; } catch(e) { layout = {}; }
 
 (function(){ const dl = $('clsList'); CLASSES.forEach(c => { const o = document.createElement('option'); o.value = c; dl.appendChild(o); }); })();
 try { const o = localStorage.getItem('raidOwner'); if (o) $('fOwner').value = o; } catch(e) {}
@@ -435,11 +470,70 @@ $('txtBtn').addEventListener('click', () => {
 const LS = 'arkRaidChars_v1';
 function lsLoad(){ try { const v = JSON.parse(localStorage.getItem(LS) || '[]'); return Array.isArray(v) ? v : []; } catch(e) { return []; } }
 function lsSave(){ try { localStorage.setItem(LS, JSON.stringify(chars)); } catch(e) { $('listMsg').className = 'msg err'; $('listMsg').textContent = '這個瀏覽器無法儲存，重新整理後資料會不見，請記得匯出備份。'; } }
-async function putDoc(id, data){ const i = chars.findIndex(c => c.id === id); const row = { id, ...data }; if (i >= 0) chars[i] = row; else chars.push(row); lsSave(); render(); }
-async function delDoc(id){ chars = chars.filter(c => c.id !== id); lsSave(); render(); }
-db = true; chars = lsLoad(); loaded = true;
-$('mode').textContent = '名單只存在你這台裝置的瀏覽器裡，別人看不到。換電腦或清除瀏覽器資料前，請先「匯出備份」。';
-render();
+let team = null, fs = null, fdb = null;
+const TEAM_RE = /team-([a-z0-9]{8,40})/i;
+async function putDoc(id, data){
+  if (team) { await fs.setDoc(fs.doc(fdb, 'teams', team, 'chars', id), data); return; }
+  const i = chars.findIndex(c => c.id === id); const row = { id, ...data }; if (i >= 0) chars[i] = row; else chars.push(row); lsSave(); render();
+}
+async function delDoc(id){
+  if (team) { await fs.deleteDoc(fs.doc(fdb, 'teams', team, 'chars', id)); return; }
+  chars = chars.filter(c => c.id !== id); lsSave(); render();
+}
+function teamLink(code){ return location.href.split('#')[0] + '#team-' + code; }
+function localMode(){
+  team = null; db = true; chars = lsLoad(); loaded = true;
+  try { layout = JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}') || {}; } catch(e) { layout = {}; }
+  $('teamOff').hidden = false; $('teamOn').hidden = true;
+  $('mode').textContent = '本機模式：名單只存在你這台裝置的瀏覽器裡。要和隊友共用，請在上方「建立團隊」。';
+  if (!FIREBASE_CONFIG) { $('mkTeam').disabled = true; $('joinBtn').disabled = true; $('teamMsg').textContent = '共用功能還沒設定好（網頁管理者需要先填入 Firebase 設定）。'; }
+  render();
+}
+async function teamMode(code){
+  team = code; db = true; loaded = false; chars = []; layout = {};
+  $('teamOff').hidden = true; $('teamOn').hidden = false; $('teamLink').value = teamLink(code);
+  $('mode').textContent = '團隊模式：名單和排團結果所有隊友共用、即時同步。';
+  render(); $('listMsg').className = 'msg'; $('listMsg').textContent = '連線中…';
+  try {
+    const app = await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js');
+    fs = await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js');
+    fdb = fs.getFirestore(app.initializeApp(FIREBASE_CONFIG));
+    fs.onSnapshot(fs.collection(fdb, 'teams', code, 'chars'), snap => {
+      loaded = true; $('listMsg').textContent = '';
+      chars = snap.docs.map(d => ({ id: d.id, ...d.data() })); render();
+    }, err => { $('listMsg').className = 'msg err'; $('listMsg').textContent = '讀取團隊名單失敗：' + (err.code || '請重新整理'); });
+    fs.onSnapshot(fs.doc(fdb, 'teams', code, 'meta', 'layout'), snap => {
+      try { layout = snap.exists() ? (JSON.parse(snap.data().json || '{}') || {}) : {}; } catch(e) { layout = {}; }
+      renderResult();
+    });
+  } catch(e) {
+    console.warn(e); $('listMsg').className = 'msg err'; $('listMsg').textContent = '連不上共用資料庫，請檢查網路後重新整理。';
+  }
+}
+function start(){
+  const m = location.hash.match(TEAM_RE);
+  if (m && FIREBASE_CONFIG) teamMode(m[1].toLowerCase()); else localMode();
+}
+window.addEventListener('hashchange', () => location.reload());
+$('mkTeam').addEventListener('click', async () => {
+  const code = Array.from(crypto.getRandomValues(new Uint8Array(10)), b => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('');
+  const carry = $('carry').checked ? lsLoad() : [];
+  const lay = (() => { try { return localStorage.getItem(LAYOUT_KEY) || '{}'; } catch(e) { return '{}'; } })();
+  history.replaceState(null, '', '#team-' + code);
+  await teamMode(code);
+  if (!fdb) return;
+  $('teamMsg').textContent = '團隊建立好了，按「複製團隊連結」發給隊友。';
+  for (const c of carry) { const { id, ...rest } = c; try { await fs.setDoc(fs.doc(fdb, 'teams', code, 'chars', id), rest); } catch(e) {} }
+  if (carry.length) { try { await fs.setDoc(fs.doc(fdb, 'teams', code, 'meta', 'layout'), { json: lay }); } catch(e) {} }
+});
+$('joinBtn').addEventListener('click', () => {
+  const v = $('joinCode').value.trim(); const m = v.match(TEAM_RE) || v.match(/^([a-z0-9]{8,40})$/i);
+  if (!m) { $('teamMsg').className = 'msg err'; $('teamMsg').textContent = '看不懂這個連結或代碼。'; return; }
+  history.replaceState(null, '', '#team-' + m[1].toLowerCase()); location.reload();
+});
+$('copyLink').addEventListener('click', async () => { try { await navigator.clipboard.writeText($('teamLink').value); $('teamMsg').className = 'msg'; $('teamMsg').textContent = '已複製，貼到 Discord／LINE 給隊友。'; } catch(e) { $('teamLink').select(); $('teamMsg').textContent = '請手動複製上面的連結。'; } });
+$('leaveTeam').addEventListener('click', () => { history.replaceState(null, '', location.pathname + location.search); location.reload(); });
+start();
 $('expBtn').addEventListener('click', () => {
   const blob = new Blob([JSON.stringify(chars, null, 1)], { type: 'application/json' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = '方舟排團名單.json'; document.body.appendChild(a); a.click(); a.remove();
@@ -450,8 +544,9 @@ $('impFile').addEventListener('change', async () => {
   try {
     const v = JSON.parse(await f.text()); if (!Array.isArray(v)) throw 0;
     const ok = v.filter(c => c && c.name && Number(c.ilvl) > 0).map(c => ({ id: String(c.id || ('c' + Math.random().toString(36).slice(2, 10))), owner: String(c.owner || ''), name: String(c.name), cls: String(c.cls || ''), role: c.role === 'S' ? 'S' : 'D', ilvl: Number(c.ilvl), a4: String(c.a4 || ''), kz: String(c.kz || ''), at: Number(c.at) || Date.now() }));
-    const ids = new Set(chars.map(c => c.id)); ok.forEach(c => { if (!ids.has(c.id)) chars.push(c); });
-    lsSave(); render(); $('listMsg').className = 'msg'; $('listMsg').textContent = `匯入 ${ok.length} 隻角色。`;
+    const ids = new Set(chars.map(c => c.id)); let n = 0;
+    for (const c of ok) { if (ids.has(c.id)) continue; const { id, ...rest } = c; await putDoc(id, rest); n++; }
+    $('listMsg').className = 'msg'; $('listMsg').textContent = `匯入 ${n} 隻角色。`;
   } catch(e) { $('listMsg').className = 'msg err'; $('listMsg').textContent = '檔案格式不對，無法匯入。'; }
 });
 
@@ -551,12 +646,41 @@ function makeGroups(members){
   }
   return { groups, left };
 }
-function li(c, miss){
-  const l = document.createElement('li'); if (miss) { l.className = 'miss'; l.textContent = miss; return l; }
-  const a = document.createElement('span'); a.textContent = `${c.name}（${c.owner}）`;
-  const b = document.createElement('span'); b.textContent = `${c.cls || ''} ${Number(c.ilvl).toFixed(0)}`; b.style.color = 'var(--quiet)';
-  l.appendChild(a); l.appendChild(b); return l;
+// ---------- 排團結果（可拖拉調整）----------
+function saveLayout(){
+  if (team && fdb) { fs.setDoc(fs.doc(fdb, 'teams', team, 'meta', 'layout'), { json: JSON.stringify(layout) }).catch(() => {}); return; }
+  try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout)); } catch(e) {}
 }
+function arrange(key, members){
+  const byId = new Map(members.map(c => [c.id, c]));
+  let groups = [];
+  if (Array.isArray(layout[key])) {
+    const seen = new Set();
+    groups = layout[key].map(g => (Array.isArray(g) ? g : []).filter(id => byId.has(id) && !seen.has(id) && seen.add(id)).map(id => byId.get(id)));
+    const rest = members.filter(c => !seen.has(c.id)).sort((a, b) => b.ilvl - a.ilvl);
+    const left = [];
+    for (const c of rest) {
+      const isS = c.role === 'S';
+      const g = groups.find(g => g.length < 8 && !g.some(x => x.owner === c.owner) && g.filter(x => (x.role === 'S') === isS).length < (isS ? 2 : 6));
+      if (g) g.push(c); else left.push(c);
+    }
+    if (left.length) makeGroups(left).groups.forEach(g => groups.push([...g.S, ...g.D]));
+    while (groups.length && !groups.at(-1).length) groups.pop();
+  } else {
+    groups = makeGroups(members).groups.map(g => [...g.S, ...g.D]);
+  }
+  return groups;
+}
+function chipFor(c, key, dupOwners){
+  const l = document.createElement('li'); l.className = 'chip' + (dupOwners.has(c.owner) ? ' dup' : '');
+  l.dataset.chip = c.id; l.dataset.key = key;
+  const a = document.createElement('span'); a.textContent = `${c.name}（${c.owner}）`;
+  const b = document.createElement('span'); b.textContent = `${c.cls || ''} ${Number(c.ilvl).toFixed(0)}`; b.style.color = 'var(--quiet)'; b.style.marginLeft = 'auto';
+  l.appendChild(a); l.appendChild(b);
+  l.addEventListener('pointerdown', e => startDrag(e, l));
+  return l;
+}
+function slotFor(txt, key, gi){ const l = document.createElement('li'); l.className = 'miss slot'; l.textContent = txt; l.dataset.slot = gi; l.dataset.key = key; return l; }
 function renderResult(){
   const box = $('result'); box.innerHTML = ''; box.className = '';
   let any = false; const lines = [];
@@ -564,28 +688,91 @@ function renderResult(){
     const members = chars.filter(c => c[r.key] === d.d);
     if (!members.length) continue;
     any = true;
-    const h = document.createElement('div'); h.className = 'sec'; h.textContent = `${r.name}・${d.label}（${d.min}+）・ ${members.length} 隻`; box.appendChild(h);
-    const { groups, left } = makeGroups(members);
+    const key = r.key + d.d;
+    const head = document.createElement('div'); head.className = 'sec'; head.style.display = 'flex'; head.style.gap = '8px'; head.style.alignItems = 'center';
+    const ht = document.createElement('span'); ht.textContent = `${r.name}・${d.label}（${d.min}+）・ ${members.length} 隻`; head.appendChild(ht);
+    if (layout[key]) {
+      const rb = document.createElement('button'); rb.textContent = '重新自動排'; rb.style.cssText = 'margin-left:auto;font-size:12px;padding:4px 10px;min-height:0';
+      rb.addEventListener('click', () => { delete layout[key]; saveLayout(); renderResult(); }); head.appendChild(rb);
+    }
+    box.appendChild(head);
+    const groups = arrange(key, members);
     lines.push(`【${r.name}・${d.label}】`);
-    groups.forEach((g, i) => { lines.push(`第 ${i+1} 團（${g.D.length}D ${g.S.length}S）`); [...g.S, ...g.D].forEach(c => lines.push(`  ${c.role === 'S' ? '輔' : '輸'} ${c.name}／${c.cls || ''} ${Number(c.ilvl).toFixed(0)}（${c.owner}）`)); });
-    lines.push('');
     const wrap = document.createElement('div'); wrap.className = 'raids';
     groups.forEach((g, i) => {
-      const card = document.createElement('div'); card.className = 'grp';
+      const S = g.filter(c => c.role === 'S'), D = g.filter(c => c.role !== 'S');
+      lines.push(`第 ${i+1} 團（${D.length}D ${S.length}S）`); [...S, ...D].forEach(c => lines.push(`  ${c.role === 'S' ? '輔' : '輸'} ${c.name}／${c.cls || ''} ${Number(c.ilvl).toFixed(0)}（${c.owner}）`));
+      const cnt = {}; g.forEach(c => cnt[c.owner] = (cnt[c.owner] || 0) + 1);
+      const dupOwners = new Set(Object.keys(cnt).filter(k => cnt[k] > 1));
+      const card = document.createElement('div'); card.className = 'grp'; card.dataset.grp = i; card.dataset.key = key;
       const t = document.createElement('h3'); const tt = document.createElement('span'); tt.textContent = `第 ${i+1} 團`;
-      const st = document.createElement('span'); st.className = 'sub'; const full = g.D.length === 6 && g.S.length === 2; st.textContent = full ? '滿團' : `${g.D.length}D ${g.S.length}S`; if (!full) st.style.color = 'var(--warn)';
+      const st = document.createElement('span'); st.className = 'sub'; const full = D.length === 6 && S.length === 2; st.textContent = full ? '滿團' : `${D.length}D ${S.length}S`; if (!full) st.style.color = 'var(--warn)';
       t.appendChild(tt); t.appendChild(st); card.appendChild(t);
       const ul = document.createElement('ul');
       const lab = (txt, cls) => { const x = document.createElement('li'); const s = document.createElement('span'); s.className = 'tag ' + cls; s.textContent = txt; x.appendChild(s); return x; };
-      ul.appendChild(lab('輔助','S')); g.S.forEach(c => ul.appendChild(li(c))); for (let k = g.S.length; k < 2; k++) ul.appendChild(li(null, '缺輔助'));
-      ul.appendChild(lab('輸出','D')); g.D.forEach(c => ul.appendChild(li(c))); for (let k = g.D.length; k < 6; k++) ul.appendChild(li(null, '缺輸出'));
-      card.appendChild(ul); wrap.appendChild(card);
+      ul.appendChild(lab('輔助','S')); S.forEach(c => ul.appendChild(chipFor(c, key, dupOwners))); for (let k = S.length; k < 2; k++) ul.appendChild(slotFor('缺輔助', key, i));
+      ul.appendChild(lab('輸出','D')); D.forEach(c => ul.appendChild(chipFor(c, key, dupOwners))); for (let k = D.length; k < 6; k++) ul.appendChild(slotFor('缺輸出', key, i));
+      card.appendChild(ul);
+      const warns = [];
+      if (dupOwners.size) warns.push('同一位玩家有兩隻以上：' + [...dupOwners].join('、'));
+      if (S.length > 2) warns.push(`輔助超過 2 隻（${S.length}）`);
+      if (D.length > 6) warns.push(`輸出超過 6 隻（${D.length}）`);
+      warns.forEach(w => { const p = document.createElement('div'); p.className = 'warnline'; p.textContent = '⚠ ' + w; card.appendChild(p); });
+      wrap.appendChild(card);
     });
+    const ng = document.createElement('div'); ng.className = 'newgrp'; ng.dataset.newgrp = '1'; ng.dataset.key = key; ng.textContent = '拖到這裡＝開新的一團';
+    wrap.appendChild(ng);
+    lines.push('');
     box.appendChild(wrap);
-    if (left.length) { const p = document.createElement('p'); p.className = 'msg err'; p.textContent = '排不進去（同一玩家角色太多）：' + left.map(c => c.name).join('、'); box.appendChild(p); }
   }
   if (!any) { box.className = 'empty'; box.textContent = '還沒有角色報名任何副本。'; }
   copyText = lines.join('\n').trim();
+}
+// ---------- 拖拉 ----------
+function targetAt(x, y){
+  const el = document.elementFromPoint(x, y); if (!el) return null;
+  return el.closest('[data-chip],[data-slot],[data-newgrp],[data-grp]');
+}
+function startDrag(e, chip){
+  if (e.button !== undefined && e.button !== 0) return;
+  e.preventDefault();
+  const r = chip.getBoundingClientRect();
+  const ghost = chip.cloneNode(true); ghost.classList.add('ghost'); ghost.style.width = r.width + 'px'; ghost.style.left = r.left + 'px'; ghost.style.top = r.top + 'px';
+  document.body.appendChild(ghost); chip.classList.add('dragging');
+  drag = { chip, ghost, id: chip.dataset.chip, key: chip.dataset.key, dx: e.clientX - r.left, dy: e.clientY - r.top, over: null };
+  window.addEventListener('pointermove', moveDrag); window.addEventListener('pointerup', endDrag); window.addEventListener('pointercancel', endDrag);
+}
+function moveDrag(e){
+  if (!drag) return;
+  drag.ghost.style.left = (e.clientX - drag.dx) + 'px'; drag.ghost.style.top = (e.clientY - drag.dy) + 'px';
+  if (e.clientY < 60) window.scrollBy(0, -12); else if (e.clientY > window.innerHeight - 60) window.scrollBy(0, 12);
+  const t = targetAt(e.clientX, e.clientY);
+  const ok = t && t.dataset.key === drag.key && t !== drag.chip ? t : null;
+  if (drag.over !== ok) { if (drag.over) drag.over.classList.remove('over'); if (ok) ok.classList.add('over'); drag.over = ok; }
+}
+function endDrag(e){
+  if (!drag) return;
+  window.removeEventListener('pointermove', moveDrag); window.removeEventListener('pointerup', endDrag); window.removeEventListener('pointercancel', endDrag);
+  const d = drag; drag = null;
+  d.ghost.remove(); d.chip.classList.remove('dragging'); if (d.over) d.over.classList.remove('over');
+  const t = d.over; if (!t || e.type === 'pointercancel') return;
+  const r = RAIDS.find(r => d.key.startsWith(r.key)), diff = d.key.slice(r.key.length);
+  const members = chars.filter(c => c[r.key] === diff);
+  const groups = arrange(d.key, members).map(g => g.map(c => c.id));
+  const at = id => { for (let gi = 0; gi < groups.length; gi++) { const k = groups[gi].indexOf(id); if (k >= 0) return [gi, k]; } return null; };
+  const from = at(d.id); if (!from) return;
+  if (t.dataset.chip) {
+    const to = at(t.dataset.chip); if (!to) return;
+    groups[from[0]][from[1]] = t.dataset.chip; groups[to[0]][to[1]] = d.id;
+  } else {
+    let gi = t.dataset.newgrp ? groups.length : Number(t.dataset.slot ?? t.dataset.grp);
+    if (gi === from[0]) return;
+    groups[from[0]].splice(from[1], 1);
+    if (gi >= groups.length) groups.push([]);
+    groups[gi].push(d.id);
+  }
+  layout[d.key] = groups.filter(g => g.length);
+  saveLayout(); renderResult();
 }
 $('copyBtn').addEventListener('click', async () => {
   if (!copyText) { $('copyMsg').textContent = '還沒有結果可以複製。'; return; }
