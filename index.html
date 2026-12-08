@@ -103,8 +103,9 @@ const RAIDS = [
   {key:'a4', name:'四幕', diffs:[{d:'H',label:'困難',min:1720},{d:'N',label:'普通',min:1700}]},
   {key:'kz', name:'終幕・卡傑洛斯', diffs:[{d:'H',label:'困難',min:1730},{d:'N',label:'普通',min:1710}]}
 ];
-const SUPPORT = ['吟遊詩人','聖騎士','畫家','畫師','繪師','女武神','Bard','Paladin','Artist','Valkyrie'];
-const CLASSES = ['狂戰士','毀滅者','槍術士','聖騎士','屠殺者','女武神','神聖騎士','戰鬥大師','氣功師','拳霸','格鬥士','槍術大師','武術家','鬥士','惡魔獵人','神槍手','重砲手','機甲師','槍炮兵','魔法師','秘術師','吟遊詩人','召喚師','元素師','暗殺者','死神','惡魔使者','女巫','月光使者','畫師','畫家','氣象術士','幻獸師','半魔人','召喚師','鐮刀','督軍','拳剎','鬥士','格鬥大師','吟遊詩人'];
+const SUPPORT = ['吟遊詩人','聖騎士','畫師','畫家','女武神'];
+const CLASSES = ['毀滅者','督軍','狂戰士','聖騎士','屠戮者','女武神','格鬥大師','拳霸','氣功師','鬥士','槍術士','拳剎','破壞者','惡魔獵手','槍炮大師','鷹眼','神槍手','偵查兵','卡牌魔術師','吟遊詩人','女巫','召喚師','刀鋒','半魔人','死神','噬魂者','畫師','氣象術士','幻獸師'];
+const CLASS_ALIAS = {'卡牌':'卡牌魔術師','卡牌魔法師':'卡牌魔術師','氣象學家':'氣象術士','畫家':'畫師','槍砲大師':'槍炮大師','鐮刀':'噬魂者','惡魔獵人':'惡魔獵手'};
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '');
 let db = null, chars = [], loaded = false, copyText = '';
@@ -228,6 +229,7 @@ function lev(a, b){
 }
 function fuzzyClass(t){
   if (!t) return '';
+  for (const k in CLASS_ALIAS) if (t.includes(k) && !CLASSES.some(c => c.length > k.length && t.includes(c))) return CLASS_ALIAS[k];
   let best = '', bd = 99;
   for (const c of CLASSES) { const v = lev([...t], [...c]); if (v < bd || (v === bd && c.length > best.length)) { bd = v; best = c; } }
   return bd <= ([...best].length >= 3 ? 1 : 0) ? best : '';
@@ -408,8 +410,10 @@ function parseText(txt){
   for (const raw of String(txt || '').split(/\n+/)) {
     const L = raw.trim(); if (!L) continue;
     const num = L.match(/1[5-9]\d{2}(?:[.,]\d{1,2})?/); if (!num) continue;
-    const cls = [...CLASSES].sort((a, b) => b.length - a.length).find(c => L.includes(c)) || '';
-    const rest = L.replace(num[0], '').replace(cls, '').replace(/[,，、|]/g, ' ').trim();
+    let cls = [...CLASSES].sort((a, b) => b.length - a.length).find(c => L.includes(c)) || '';
+    let hit = cls;
+    if (!cls) { const k = Object.keys(CLASS_ALIAS).sort((a, b) => b.length - a.length).find(k => L.includes(k)); if (k) { cls = CLASS_ALIAS[k]; hit = k; } }
+    const rest = L.replace(num[0], '').replace(hit, '').replace(/[,，、|]/g, ' ').trim();
     out.push({ className: cls, itemLevel: Number(num[0].replace(',', '.')), name: rest });
   }
   return out;
