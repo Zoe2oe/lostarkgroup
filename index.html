@@ -309,7 +309,6 @@ function lev(a, b){
 }
 function fuzzyClass(t){
   if (!t) return '';
-  { const hits = CLASSES.filter(c => [...t].every(ch => c.includes(ch))); if (hits.length === 1 && [...hits[0]].length === 2) return hits[0]; }
   for (const k in CLASS_ALIAS) if (t.includes(k) && !CLASSES.some(c => c.length > k.length && t.includes(c))) return CLASS_ALIAS[k];
   let best = '', bd = 99;
   for (const c of CLASSES) { const v = lev([...t], [...c]); if (v < bd || (v === bd && c.length > best.length)) { bd = v; best = c; } }
@@ -332,6 +331,24 @@ async function readClassText(cw, inv, n, left){
     if (exact.length >= 2) break;
   }
   return exact.length ? mostCommon(exact) : mostCommon(near);
+}
+// 在指定範圍讀一個裝等數字，回傳它在原圖上的實際位置
+async function probeNum(w, inv, x0, y0, x1, y1){
+  const K = 2, pad = 20;
+  const X0 = Math.max(0, Math.round(x0)), Y0 = Math.max(0, Math.round(y0));
+  const cv = cutLine(inv, x0, y0, x1, y1, K); if (!cv) return null;
+  const { data } = await w.recognize(cv);
+  const t = String(data.text || '').replace(/\s+/g, '');
+  const mm = t.match(/1[5-9]\d{2}[.,]?\d{2}/); if (!mm) return null;
+  const v = mm[0].includes('.') ? mm[0] : mm[0].slice(0, 4) + '.' + mm[0].slice(4);
+  const wd = (data.words || []).find(x => /1[5-9]\d{2}/.test(x.text));
+  if (wd) {
+    // 只取數字本身的位置（去掉前面黏到的字）
+    const full = wd.text, idx = Math.max(0, full.search(/1[5-9]\d{2}/)), frac = full.length ? idx / full.length : 0;
+    const bx0 = wd.bbox.x0 + (wd.bbox.x1 - wd.bbox.x0) * frac;
+    return { t: v, x0: X0 + (bx0 - pad) / K, y0: Y0 + (wd.bbox.y0 - pad) / K, x1: X0 + (wd.bbox.x1 - pad) / K, y1: Y0 + (wd.bbox.y1 - pad) / K };
+  }
+  return { t: v, x0: x0, y0: y0, x1: x1, y1: y1 };
 }
 async function readShot(blob){
   const m = $('ocrMsg'); m.className = 'msg'; m.textContent = '讀取截圖中…';
@@ -372,10 +389,34 @@ async function readShot(blob){
         await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '0123456789.' });
         for (const l of miss) {
           const lw = l.x1 - l.x0, lh = l.y1 - l.y0;
-          const cv = cutLine(inv, l.x1 + 0.8 * lw, l.y0 - 0.5 * lh, l.x1 + 3.8 * lw, l.y1 + 0.5 * lh); if (!cv) continue;
-          const t = String((await w.recognize(cv)).data.text || '').replace(/\s+/g, '');
-          const mm = t.match(/1[5-9]\d{2}[.,]?\d{2}/);
-          if (mm) { const v = mm[0].includes('.') ? mm[0] : mm[0].slice(0, 4) + '.' + mm[0].slice(4); W.push({ t: v, x0: l.x1 + 0.9 * lw, y0: l.y0 - 0.1 * lh, x1: l.x1 + 3.3 * lw, y1: l.y1 }); }
+          const r = await probeNum(w, inv, l.x1 + 0.8 * lw, l.y0 - 0.5 * lh, l.x1 + 3.8 * lw, l.y1 + 0.5 * lh);
+          if (r) W.push(r);
+        }
+        await w.setParameters({ tessedit_pageseg_mode: '3', tessedit_char_whitelist: '' });
+      }
+    }
+    // 補漏 2：同一排的卡片間距相同，用間距推算漏掉的卡片位置
+    {
+      const isNum = x => /1[5-9]\d{2}[.,]?\d{2}/.test(x.t);
+      const nums = W.filter(isNum);
+      const rows = [];
+      nums.forEach(n => { const h = n.y1 - n.y0, r = rows.find(r => Math.abs(r.y - n.y0) < h); if (r) r.items.push(n); else rows.push({ y: n.y0, items: [n] }); });
+      const probes = [];
+      for (const r of rows) {
+        if (r.items.length < 2) continue;
+        const it = r.items.sort((a, b) => a.x0 - b.x0), h = it.reduce((t, x) => t + (x.y1 - x.y0), 0) / it.length;
+        const diffs = []; for (let i = 1; i < it.length; i++) diffs.push(it[i].x0 - it[i - 1].x0);
+        const step = Math.min(...diffs.filter(d => d > 3 * h)); if (!isFinite(step)) continue;
+        const ok = X => it.some(x => Math.abs(x.x0 - X) < step * 0.3);
+        for (let X = it[0].x0 - step; X > -h; X -= step) if (!ok(X)) probes.push([X, r.y, h]);
+        for (let X = it[0].x0 + step; X < inv.width - 3 * h; X += step) if (!ok(X)) probes.push([X, r.y, h]);
+      }
+      if (probes.length) {
+        m.textContent = '補讀漏掉的角色…';
+        await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '0123456789.' });
+        for (const [X, Y, h] of probes) {
+          const r = await probeNum(w, inv, X - 0.3 * h, Y - 0.6 * h, X + 7 * h, Y + 1.6 * h);
+          if (r && !W.some(x => /1[5-9]\d{2}/.test(x.t) && Math.abs(x.x0 - r.x0) < 2 * h && Math.abs(x.y0 - r.y0) < h)) W.push(r);
         }
         await w.setParameters({ tessedit_pageseg_mode: '3', tessedit_char_whitelist: '' });
       }
@@ -394,10 +435,8 @@ async function readShot(blob){
           m.textContent = '補讀漏掉的角色…';
           await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '0123456789.' });
           for (const [X, Y] of holes) {
-            const cv = cutLine(inv, X - h, Y - 0.6 * h, X + 7 * h, Y + 1.6 * h); if (!cv) continue;
-            const t = String((await w.recognize(cv)).data.text || '').replace(/\s+/g, '');
-            const mm = t.match(/1[5-9]\d{2}[.,]?\d{2}/);
-            if (mm) { const v = mm[0].includes('.') ? mm[0] : mm[0].slice(0, 4) + '.' + mm[0].slice(4); W.push({ t: v, x0: X, y0: Y, x1: X + 5 * h, y1: Y + h }); }
+            const r = await probeNum(w, inv, X - h, Y - 0.6 * h, X + 7 * h, Y + 1.6 * h);
+            if (r && !W.some(x => /1[5-9]\d{2}/.test(x.t) && Math.abs(x.x0 - r.x0) < 2 * h && Math.abs(x.y0 - r.y0) < h)) W.push(r);
           }
           await w.setParameters({ tessedit_pageseg_mode: '3', tessedit_char_whitelist: '' });
         }
@@ -405,22 +444,31 @@ async function readShot(blob){
     }
     const lvs = W.filter(x => /^[Ll1I|]v/.test(x.t));
     const list = []; let cw = null;
+    // 從有 Lv 的卡片學「裝等數字和 Lv 的相對位置」，套用到沒讀到 Lv 的卡片
+    let geo = null;
+    { const pairs = [];
+      for (const n of W) { if (!/1[5-9]\d{2}[.,]\d{2}/.test(n.t)) continue; const h = n.y1 - n.y0, cy = (n.y0 + n.y1) / 2;
+        const r = lvs.filter(l => Math.abs((l.y0 + l.y1) / 2 - cy) < h && l.x1 <= n.x0 + 5 && n.x0 - l.x1 < 2.5 * (l.x1 - l.x0));
+        if (r.length) { const l = r.reduce((a, b) => b.x1 > a.x1 ? b : a); pairs.push({ dx: n.x0 - (l.x0 + l.x1) / 2, dy: n.y0 - l.y0, lw: l.x1 - l.x0 }); } }
+      if (pairs.length) { const med = k => pairs.map(p => p[k]).sort((a, b) => a - b)[Math.floor(pairs.length / 2)]; geo = { dx: med('dx'), dy: med('dy'), lw: med('lw') }; } }
     for (const n of W) {
       const mm = n.t.match(/1[5-9]\d{2}[.,]\d{2}/); if (!mm) continue;
       const h = n.y1 - n.y0, cy = (n.y0 + n.y1) / 2;
       const row = lvs.filter(l => Math.abs((l.y0 + l.y1) / 2 - cy) < h && l.x1 <= n.x0 + 5 && n.x0 - l.x1 < 2.5 * (l.x1 - l.x0));
       let lw, cx, top;
       if (row.length) { const l = row.reduce((a, b) => b.x1 > a.x1 ? b : a); lw = l.x1 - l.x0; cx = (l.x0 + l.x1) / 2; top = l.y0; }
+      else if (geo) { lw = geo.lw; cx = n.x0 - geo.dx; top = n.y0 - geo.dy; }
       else { lw = 3.6 * h; cx = n.x0 - 3.5 * h - lw / 2; top = n.y0 - 0.2 * h; }
       const variants = []; let base = null;
       for (const sc of [0.9, 1, 1.1]) for (const dx of [-0.06, 0, 0.06]) for (const dy of [-0.06, 0, 0.06]) {
         const f = feature(g, cx + dx * lw, top - 0.1 * lw - lw * 1.05 / 2 + dy * lw, lw * 1.05 * sc);
         variants.push(f); if (sc === 1 && !dx && !dy) base = f;
       }
-      let cls = '';
-      try { if (!cw) cw = await chiWorker(m); m.textContent = `讀職業文字 ${list.length + 1}…`; cls = await readClassText(cw, inv, n, row.length ? row.reduce((a, b) => b.x1 > a.x1 ? b : a).x1 + 0.15 * (row[0].x1 - row[0].x0) : undefined); } catch(e) { console.warn(e); }
-      let how = cls ? '文字' : '';
-      if (!cls) { cls = classify(variants); how = cls ? '圖示' : '認不出'; }
+      let cls = classify(variants), how = cls ? '圖示' : '';
+      if (!cls) {
+        try { if (!cw) cw = await chiWorker(m); m.textContent = `讀職業文字 ${list.length + 1}…`; cls = await readClassText(cw, inv, n, row.length ? row.reduce((a, b) => b.x1 > a.x1 ? b : a).x1 + 0.15 * (row[0].x1 - row[0].x0) : undefined); } catch(e) { console.warn(e); }
+        how = cls ? '文字' : '認不出';
+      }
       const ic = document.createElement('canvas'); ic.width = 48; ic.height = 48; const s0 = lw * 1.05;
       ic.getContext('2d').drawImage(g, cx - s0 / 2, top - 0.1 * lw - s0, s0, s0, 0, 0, 48, 48);
       list.push({ className: cls, itemLevel: Number(mm[0].replace(',', '.')), feat: base, dbg: { how, reads: (n.dbg && n.dbg.reads) || [], img: (n.dbg && n.dbg.img) || '', icon: ic.toDataURL(), raw: n.t } });
