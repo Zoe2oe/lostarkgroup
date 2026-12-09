@@ -217,12 +217,18 @@ let ICON_REFS = null;
 const LEARN = 'arkIconLearn_v1';
 function learned(){ try { const v = JSON.parse(localStorage.getItem(LEARN) || '[]'); return Array.isArray(v) ? v : []; } catch(e) { return []; } }
 function learn(cls, f){ if (!cls || !f) return; const l = learned(); l.push([cls, f.map(x => Math.round(x * 1000) / 1000)]); try { localStorage.setItem(LEARN, JSON.stringify(l.slice(-300))); } catch(e) {} }
+// 使用 tessdata_fast 模型（和開發時測試用的版本一致）；下載失敗才改用預設模型
+const FAST = 'https://cdn.jsdelivr.net/gh/tesseract-ocr/tessdata_fast@main';
+async function makeWorker(lang){
+  try { return await Tesseract.createWorker(lang, 1, { langPath: FAST, gzip: false }); }
+  catch(e) { console.warn('fast model failed, fallback', e); return await Tesseract.createWorker(lang, 1); }
+}
 let ocrW = null;
 async function engWorker(m){
   if (ocrW) return ocrW;
   if (!window.Tesseract) throw new Error('nolib');
   m.textContent = '第一次使用要下載辨識資料（約 4 MB），請稍候…';
-  ocrW = await Tesseract.createWorker('eng', 1);
+  ocrW = await makeWorker('eng');
   return ocrW;
 }
 async function grayBig(blob){
@@ -282,7 +288,7 @@ let chiW = null;
 async function chiWorker(m){
   if (chiW) return chiW;
   m.textContent = '第一次讀職業文字要下載中文辨識資料（約 10–20 MB），請稍候…';
-  chiW = await Tesseract.createWorker('chi_tra', 1);
+  chiW = await makeWorker('chi_tra');
   return chiW;
 }
 function cutLine(src, x0, y0, x1, y1, K = 2){
