@@ -69,6 +69,14 @@
   .sl.empty{border-style:dashed;color:var(--quiet);display:flex;align-items:center;justify-content:center}
   .sl .down{font-size:10px;color:var(--acc)}
   .sl i{font-style:normal;font-size:11px;color:var(--quiet);display:block}
+  .pk-bg{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:100;display:flex;align-items:center;justify-content:center;padding:16px}
+  .pk{background:var(--card);border-radius:14px;padding:16px;width:min(520px,100%);max-height:85vh;display:flex;flex-direction:column;gap:8px;box-shadow:0 12px 40px rgba(0,0,0,.3)}
+  .pk h3{margin:0;font-size:16px}
+  .pk-list{overflow:auto;flex:1;min-height:120px;border:1px solid var(--line);border-radius:10px;padding:6px}
+  .pk-owner{font-weight:700;font-size:13px;color:var(--quiet);margin:8px 4px 4px}
+  .pk-item{display:grid;grid-template-columns:1fr auto;gap:2px 8px;width:100%;text-align:left;margin:3px 0;padding:8px 10px;border-radius:8px}
+  .pk-item small{grid-column:1/-1;color:var(--quiet);font-size:12px}
+  .pk-item:disabled{opacity:.45}
   .modebar,.tabs{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
   .tabs button,.modebar button{min-height:36px;padding:6px 12px;font-size:14px;border-radius:999px}
   .tabs button.on,.modebar button.on{background:var(--acc);border-color:var(--acc);color:#fff}
@@ -153,7 +161,7 @@
 
   <section class="card">
     <h2>排團結果</h2>
-    <p class="help">依名單即時排，裝等高的優先排在前面的團。缺的位置會標紅色。<br>想換隊伍：按住角色拖到另一隻角色上＝兩人交換；拖到別團的空位或團卡上＝移過去；拖到「開新的一團」＝另開一團。調整過的會記住，按「重新自動排」可以還原。</p>
+    <p class="help">依名單即時排，裝等高的優先排在前面的團。缺的位置會標紅色。<br>想換人：<b>點一下角色</b>，可以換成任何人的任何角色（同一個人換角色也可以），或移出隊伍；點「＋」空位可以放人進去。想換隊伍：按住角色拖到另一隻角色上＝兩人交換；拖到別團的空位或團卡上＝移過去；拖到「開新的一團」＝另開一團。調整過的會記住，按「重新自動排」可以還原。</p>
     <div class="modebar" id="modeBar"><span class="sub" style="align-self:center">排團方式：</span><button data-mode="combo">困4+困終、普4+普終 合併排（建議）</button><button data-mode="sep">不分，四幕終幕各排各的</button><label style="flex-direction:row;align-items:center;gap:6px;color:var(--ink);font-size:14px;margin-left:6px"><input type="checkbox" id="fillChk" style="min-height:0">湊滿模式：困難湊不滿 8 人的，降到普通一起排</label></div>
     <div class="tabs" id="tabBar" hidden></div>
     <button id="copyBtn" style="margin-bottom:10px">複製排團結果（貼到 Discord／LINE）</button> <span class="sub" id="copyMsg"></span>
@@ -184,6 +192,7 @@ const CLASS_ALIAS = {'卡牌':'卡牌魔術師','卡牌魔法師':'卡牌魔術�
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '');
 let db = null, chars = [], loaded = false, copyText = '';
+const RAIDS_OF = { combo: ['a4', 'kz'], ncombo: ['a4', 'kz'], a4H: ['a4'], a4N: ['a4'], kzH: ['kz'], kzN: ['kz'] };
 const openOwners = new Set();
 const LAYOUT_KEY = 'arkRaidLayout_v1';
 let layout = {}, drag = null, DOWN = new Set();
@@ -841,8 +850,98 @@ function buildSections(){
     { key: 'kzN', title: `${one}普終`, need: 1710, members: pools.kzN },
   ];
   out.forEach(x => { x.short = x.title; });
+  applyOverrides(out);
   return out.filter(x => x.members.length);
 }
+// ---------- 手動換人：pins＝指定某角色放在某區塊；ex＝把某角色移出某區塊 ----------
+function applyOverrides(out){
+  const pins = layout.__pins || {}, ex = new Set(layout.__ex || []);
+  const sec = k => out.find(x => x.key === k);
+  const has = (x, id) => x.members.some(c => c.id === id);
+  // 被移出合併區塊的角色，回到各自的單打區塊
+  for (const x of out) {
+    const gone = x.members.filter(c => ex.has(x.key + '|' + c.id));
+    if (!gone.length) continue;
+    x.members = x.members.filter(c => !ex.has(x.key + '|' + c.id));
+    if (x.key === 'combo' || x.key === 'ncombo') {
+      const d = x.key === 'combo' ? 'H' : 'N';
+      for (const c of gone) for (const r of ['a4', 'kz']) { const t = sec(r + d); if (t && !has(t, c.id) && !ex.has(t.key + '|' + c.id)) t.members.push(c); }
+    }
+  }
+  // 指定放進某區塊的角色：從同副本的其他區塊拿掉，再放進指定區塊
+  for (const [id, key] of Object.entries(pins)) {
+    const t = sec(key), c = chars.find(x => x.id === id);
+    if (!t || !c) continue;
+    for (const x of out) if (x !== t && RAIDS_OF[x.key].some(r => RAIDS_OF[key].includes(r))) x.members = x.members.filter(m => m.id !== id);
+    if (!has(t, id)) t.members.push(c);
+  }
+}
+function sectionLabelOf(id){
+  for (const k in SECTIONS) { const g = SECTIONS[k].groups || []; for (let i = 0; i < g.length; i++) if (g[i].some(c => c.id === id)) return `${SECTIONS[k].title} 隊伍${i + 1}`; }
+  return '沒排到';
+}
+function applySwap(key, gi, oldId, newId){
+  const sec = SECTIONS[key]; if (!sec) return;
+  const pins = layout.__pins = layout.__pins || {}; let ex = layout.__ex = layout.__ex || [];
+  const groups = (sec.groups || []).map(g => g.map(c => c.id));
+  if (newId) {
+    groups.forEach(g => { const k = g.indexOf(newId); if (k >= 0) g.splice(k, 1); });
+    pins[newId] = key; ex = layout.__ex = ex.filter(e => e !== key + '|' + newId);
+  }
+  if (oldId) {
+    if (pins[oldId] === key) delete pins[oldId];
+    if (!ex.includes(key + '|' + oldId)) ex.push(key + '|' + oldId);
+    const g = groups.find(g => g.includes(oldId));
+    if (g) { const k = g.indexOf(oldId); if (newId) g[k] = newId; else g.splice(k, 1); }
+  } else if (newId) {
+    while (groups.length <= gi) groups.push([]);
+    groups[gi].push(newId);
+  }
+  layout[key] = groups.filter(g => g.length);
+  saveLayout(); renderResult();
+}
+function closePicker(){ const m = document.getElementById('picker'); if (m) m.remove(); }
+function openPicker(key, gi, oldId){
+  closePicker();
+  const sec = SECTIONS[key]; if (!sec) return;
+  const old = oldId ? chars.find(c => c.id === oldId) : null;
+  const bg = document.createElement('div'); bg.id = 'picker'; bg.className = 'pk-bg';
+  bg.addEventListener('click', e => { if (e.target === bg) closePicker(); });
+  const box = document.createElement('div'); box.className = 'pk';
+  const h = document.createElement('h3'); h.textContent = `${sec.title} 隊伍${gi + 1}：` + (old ? `把「${old.owner} ${old.cls} ${Math.floor(old.ilvl)}」換成…` : '放進一隻角色');
+  const q = document.createElement('input'); q.placeholder = '搜尋玩家或職業'; q.style.width = '100%';
+  const list = document.createElement('div'); list.className = 'pk-list';
+  const row = document.createElement('div'); row.className = 'row'; row.style.marginTop = '10px';
+  if (old) { const rm = document.createElement('button'); rm.textContent = '移出這個隊伍'; rm.addEventListener('click', () => { closePicker(); applySwap(key, gi, oldId, null); }); row.appendChild(rm); }
+  const cancel = document.createElement('button'); cancel.textContent = '取消'; cancel.addEventListener('click', closePicker); row.appendChild(cancel);
+  const draw = () => {
+    list.innerHTML = '';
+    const kw = q.value.trim().toLowerCase();
+    const sameTeam = new Set(((sec.groups || [])[gi] || []).map(c => c.id));
+    const groupsBy = {};
+    [...chars].sort((a, b) => b.ilvl - a.ilvl).forEach(c => { if (kw && !(`${c.owner} ${c.cls}`.toLowerCase().includes(kw))) return; (groupsBy[c.owner || '（未填）'] = groupsBy[c.owner || '（未填）'] || []).push(c); });
+    const owners = Object.keys(groupsBy).sort((a, b) => (old && b === old.owner) - (old && a === old.owner) || a.localeCompare(b));
+    if (!owners.length) { const p = document.createElement('p'); p.className = 'empty'; p.textContent = '找不到角色'; list.appendChild(p); }
+    for (const o of owners) {
+      const t = document.createElement('div'); t.className = 'pk-owner'; t.textContent = o + (old && o === old.owner ? '（同一位玩家）' : ''); list.appendChild(t);
+      for (const c of groupsBy[o]) {
+        const b = document.createElement('button'); b.className = 'pk-item';
+        const ok = Number(c.ilvl) >= sec.need && c.id !== oldId && !sameTeam.has(c.id);
+        b.disabled = !ok;
+        const a1 = document.createElement('b'); a1.textContent = `${c.cls || '未知'} ${Math.floor(c.ilvl)}`;
+        const a2 = document.createElement('span'); a2.textContent = c.role === 'S' ? '輔助' : '輸出';
+        const a3 = document.createElement('small'); a3.textContent = c.id === oldId ? '目前這格' : sameTeam.has(c.id) ? '已在這個隊伍' : Number(c.ilvl) < sec.need ? `裝等不足 ${sec.need}` : '目前：' + sectionLabelOf(c.id);
+        b.appendChild(a1); b.appendChild(a2); b.appendChild(a3);
+        b.addEventListener('click', () => { closePicker(); applySwap(key, gi, oldId, c.id); });
+        list.appendChild(b);
+      }
+    }
+  };
+  q.addEventListener('input', draw); draw();
+  box.appendChild(h); box.appendChild(q); box.appendChild(list); box.appendChild(row); bg.appendChild(box); document.body.appendChild(bg);
+  setTimeout(() => q.focus(), 50);
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closePicker(); });
 function renderResult(){
   const box = $('result'); box.innerHTML = ''; box.className = '';
   const mode = layout.__mode === 'sep' ? 'sep' : 'combo';
@@ -860,7 +959,7 @@ function renderResult(){
     const h = document.createElement('h4'); const ht = document.createElement('span'); ht.textContent = `${sec.title} ${sec.need}`;
     const hs = document.createElement('small'); hs.textContent = `${sec.members.length} 隻・${groups.length} 隊${full ? `・${full} 隊滿` : ''}`;
     h.appendChild(ht); h.appendChild(hs);
-    if (layout[key]) { const rb = document.createElement('button'); rb.textContent = '重新自動排'; rb.style.cssText = 'margin-left:auto;font-size:12px;padding:2px 8px;min-height:0'; rb.addEventListener('click', () => { delete layout[key]; saveLayout(); renderResult(); }); h.appendChild(rb); }
+    if (layout[key] || Object.values(layout.__pins || {}).includes(key) || (layout.__ex || []).some(x => x.startsWith(key + '|'))) { const rb = document.createElement('button'); rb.textContent = '重新自動排'; rb.style.cssText = 'margin-left:auto;font-size:12px;padding:2px 8px;min-height:0'; rb.addEventListener('click', () => { delete layout[key]; if (layout.__pins) for (const id in layout.__pins) if (layout.__pins[id] === key) delete layout.__pins[id]; if (layout.__ex) layout.__ex = layout.__ex.filter(x => !x.startsWith(key + '|')); saveLayout(); renderResult(); }); h.appendChild(rb); }
     col.appendChild(h);
     const holder = sec.top ? document.createElement('div') : col; if (sec.top) { holder.className = 'teams'; col.appendChild(holder); }
     groups.forEach((g, i) => {
@@ -876,7 +975,7 @@ function renderResult(){
       th.appendChild(t1); th.appendChild(t2); team.appendChild(th);
       const sl = document.createElement('div'); sl.className = 'slots';
       [...S, ...D].slice(0, 8).forEach(c => sl.appendChild(chipFor(c, key, dupOwners)));
-      for (let k = S.length + D.length; k < 8; k++) { const e = document.createElement('div'); e.className = 'sl empty'; e.dataset.slot = i; e.dataset.key = key; e.textContent = '空'; sl.appendChild(e); }
+      for (let k = S.length + D.length; k < 8; k++) { const e = document.createElement('div'); e.className = 'sl empty'; e.dataset.slot = i; e.dataset.key = key; e.textContent = '＋'; e.title = '點一下放進角色'; e.style.cursor = 'pointer'; e.addEventListener('click', () => openPicker(key, i, null)); sl.appendChild(e); }
       [...S, ...D].slice(8).forEach(c => sl.appendChild(chipFor(c, key, dupOwners)));
       team.appendChild(sl);
       const warns = [];
@@ -906,12 +1005,15 @@ function startDrag(e, chip){
   e.preventDefault();
   const r = chip.getBoundingClientRect();
   const ghost = chip.cloneNode(true); ghost.classList.add('ghost'); ghost.style.width = r.width + 'px'; ghost.style.left = r.left + 'px'; ghost.style.top = r.top + 'px';
-  document.body.appendChild(ghost); chip.classList.add('dragging');
-  drag = { chip, ghost, id: chip.dataset.chip, key: chip.dataset.key, dx: e.clientX - r.left, dy: e.clientY - r.top, over: null };
+  document.body.appendChild(ghost);
+  drag = { chip, ghost, id: chip.dataset.chip, key: chip.dataset.key, dx: e.clientX - r.left, dy: e.clientY - r.top, over: null, sx: e.clientX, sy: e.clientY, moved: false };
+  ghost.style.display = 'none';
   window.addEventListener('pointermove', moveDrag); window.addEventListener('pointerup', endDrag); window.addEventListener('pointercancel', endDrag);
 }
 function moveDrag(e){
   if (!drag) return;
+  if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 6) { drag.moved = true; drag.ghost.style.display = ''; drag.chip.classList.add('dragging'); }
+  if (!drag.moved) return;
   drag.ghost.style.left = (e.clientX - drag.dx) + 'px'; drag.ghost.style.top = (e.clientY - drag.dy) + 'px';
   if (e.clientY < 60) window.scrollBy(0, -12); else if (e.clientY > window.innerHeight - 60) window.scrollBy(0, 12);
   const t = targetAt(e.clientX, e.clientY);
@@ -923,6 +1025,7 @@ function endDrag(e){
   window.removeEventListener('pointermove', moveDrag); window.removeEventListener('pointerup', endDrag); window.removeEventListener('pointercancel', endDrag);
   const d = drag; drag = null;
   d.ghost.remove(); d.chip.classList.remove('dragging'); if (d.over) d.over.classList.remove('over');
+  if (!d.moved && e.type !== 'pointercancel') { const card = d.chip.closest('[data-grp]'); openPicker(d.key, card ? Number(card.dataset.grp) : 0, d.id); return; }
   const t = d.over; if (!t || e.type === 'pointercancel') return;
   const sec = SECTIONS[d.key]; if (!sec) return;
   const members = sec.members;
